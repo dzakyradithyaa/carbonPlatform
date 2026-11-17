@@ -1,0 +1,19 @@
+name: primestep
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: primestep
+      POSTGRES_USER: primestep
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-primestep_local}
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - primestep_database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U primestep -d primestep"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+volumes:
+  primestep_database:

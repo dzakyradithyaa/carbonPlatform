@@ -1,0 +1,679 @@
+import csv
+import hashlib
+import io
+import json
+import secrets
+from collections import defaultdict, deque
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from time import monotonic
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse
+from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
+from pyproj import Geod
+from shapely.geometry import shape
+from sqlalchemy import or_, select, text
+from sqlalchemy.orm import Session
+from .auth import ALLOWED_ORIGINS, COOKIE_SECURE, CSRF_COOKIE, SESSION_COOKIE, check_origin, current_user, digest, ensure_site_access, password_hash, require_admin, require_editor, require_reviewer, verify_password
+from .db import ASSET_DIR, get_db
+from .models import Attachment, AuditEvent, DatasetLayer, ImportBatch, LoginSession, Membership, Observation, Site, Survey, Tree, TreeGeometryRevision, User, now, uid
+from .schemas import LayerInput, LoginInput, ObservationCorrection, ObservationInput, ReviewInput, SiteInput, SurveyInput, SurveyPatch, TreeInput, TreePatch, UserInput, UserPatch
+
+router = APIRouter(prefix="/api")
+_attempts = defaultdict(deque)
+_geod = Geod(ellps="WGS84")
+
+
+def serialize(row, exclude=()):
+    return {column.key: getattr(row, column.key) for column in row.__table__.columns if column.key not in exclude}
+
+
+def user_view(user):
+    return serialize(user, {"password_hash"})
+
+
+def audit(db, user, site_id, action, before=None, after=None, reason="", tree_id=None):
+    db.add(AuditEvent(site_id=site_id, tree_id=tree_id, actor_id=user.id, action=action, before=before, after=after, reason=reason))
+
+
+def get_tree(db, user, tree_id, lock=False):
+    query = select(Tree).where(Tree.id == tree_id)
+    tree = db.scalar(query.with_for_update() if lock else query)
+    if not tree:
+        raise HTTPException(404, "Tree not found")
+    ensure_site_access(db, user, tree.site_id)
+    return tree
+
+
+def get_survey(db, user, survey_id, site_id=None):
+    survey = db.get(Survey, survey_id)
+    if not survey:
+        raise HTTPException(404, "Survey not found")
+    ensure_site_access(db, user, survey.site_id)
+    if site_id and survey.site_id != site_id:
+        raise HTTPException(422, "Survey and tree must belong to the same site")
+    return survey
+
+
+def check_revision(row, revision):
+    if row.revision != revision:
+        raise HTTPException(409, {"message": "This record changed. Reload and review the latest version before saving.", "current_revision": row.revision})
+
+
+def latest_observations(db, tree_ids, survey_id=None, viewer=False):
+    if not tree_ids:
+        return {}
+    superseded = select(Observation.supersedes_id).where(Observation.supersedes_id.is_not(None))
+    query = select(Observation).where(Observation.tree_id.in_(tree_ids), Observation.id.not_in(superseded))
+    if survey_id:
+        query = query.where(Observation.survey_id == survey_id)
+    if viewer:
+        query = query.where(Observation.status == "approved")
+    result = {}
+    for observation in db.scalars(query.order_by(Observation.observed_at, Observation.created_at)):
+        result[observation.tree_id] = observation
+    return result
+
+
+def geometry_map(db, tree_ids, survey_id=None):
+    if not survey_id or not tree_ids:
+        return {}
+    rows = db.scalars(select(TreeGeometryRevision).where(TreeGeometryRevision.tree_id.in_(tree_ids), TreeGeometryRevision.survey_id == survey_id).order_by(TreeGeometryRevision.revision))
+    return {row.tree_id: row for row in rows}
+
+
+def tree_view(tree, observation=None, geometry=None, survey_id=None):
+    output = serialize(tree)
+    if survey_id:
+        output["crown_geojson"] = None
+    if geometry:
+        output.update({"longitude": geometry.longitude, "latitude": geometry.latitude, "crown_geojson": geometry.crown_geojson, "crown_area_m2": geometry.crown_area_m2, "geometry_revision": geometry.revision})
+    output.setdefault("crown_area_m2", crown_area(output.get("crown_geojson")))
+    output["observation"] = serialize(observation) if observation else None
+    output["condition"] = observation.condition if observation else "unknown"
+    return output
+
+
+def crown_area(geojson):
+    if not geojson:
+        return None
+    return round(abs(_geod.geometry_area_perimeter(shape(geojson))[0]), 3)
+
+
+def geometry_revision(db, tree, survey_id, user, reason, values):
+    previous = db.scalar(select(TreeGeometryRevision).where(TreeGeometryRevision.tree_id == tree.id, TreeGeometryRevision.survey_id == survey_id).order_by(TreeGeometryRevision.revision.desc()))
+    crown = values.get("crown_geojson", previous.crown_geojson if previous else tree.crown_geojson)
+    db.add(TreeGeometryRevision(tree_id=tree.id, survey_id=survey_id, longitude=values.get("longitude", previous.longitude if previous else tree.longitude), latitude=values.get("latitude", previous.latitude if previous else tree.latitude), crown_geojson=crown, crown_area_m2=crown_area(crown), revision=previous.revision + 1 if previous else 1, actor_id=user.id, reason=reason))
+
+
+@router.post("/auth/login")
+def login(data: LoginInput, request: Request, response: Response, db: Session = Depends(get_db)):
+    check_origin(request)
+    key = ((request.client.host if request.client else "unknown"), data.email.lower())
+    history = _attempts[key]
+    instant = monotonic()
+    while history and history[0] < instant - 60:
+        history.popleft()
+    if len(history) >= 10:
+        raise HTTPException(429, "Too many sign-in attempts. Try again in one minute.")
+    history.append(instant)
+    user = db.scalar(select(User).where(User.email == data.email.lower()))
+    if not user or not user.active or not verify_password(data.password, user.password_hash):
+        raise HTTPException(401, "Email or password is incorrect")
+    old = request.cookies.get(SESSION_COOKIE)
+    if old:
+        old_session = db.get(LoginSession, digest(old))
+        if old_session:
+            db.delete(old_session)
+    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    db.add(LoginSession(id=digest(token), user_id=user.id, csrf_hash=digest(csrf), expires_at=(datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()))
+    db.commit()
+    history.clear()
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=43200, path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, secure=COOKIE_SECURE, samesite="lax", max_age=43200, path="/")
+    return {**user_view(user), "csrf_token": csrf}
+
+
+@router.post("/auth/logout")
+def logout(request: Request, response: Response, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    session = db.get(LoginSession, digest(request.cookies[SESSION_COOKIE]))
+    db.delete(session)
+    db.commit()
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    return {"ok": True}
+
+
+@router.get("/auth/me")
+def me(request: Request, user: User = Depends(current_user)):
+    return {**user_view(user), "csrf_token": request.cookies.get(CSRF_COOKIE)}
+
+
+def allowed_sites(db, user):
+    query = select(Site)
+    if user.role != "admin":
+        query = query.join(Membership).where(Membership.user_id == user.id)
+    return list(db.scalars(query.order_by(Site.name)))
+
+
+@router.get("/bootstrap")
+def bootstrap(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sites = allowed_sites(db, user)
+    surveys = list(db.scalars(select(Survey).where(Survey.site_id.in_([s.id for s in sites])).order_by(Survey.acquired_at)))
+    return {"user": {**user_view(user), "csrf_token": request.cookies.get(CSRF_COOKIE)}, "sites": [serialize(s) for s in sites], "surveys": [serialize(s) for s in surveys]}
+
+
+@router.get("/sites")
+def sites(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return [serialize(site) for site in allowed_sites(db, user)]
+
+
+@router.post("/sites", status_code=201)
+def add_site(data: SiteInput, user: User = Depends(require_reviewer), db: Session = Depends(get_db)):
+    site = Site(**data.model_dump())
+    db.add(site)
+    db.flush()
+    db.add(Membership(user_id=user.id, site_id=site.id))
+    audit(db, user, site.id, "site.created", after=serialize(site))
+    db.commit()
+    return serialize(site)
+
+
+@router.get("/surveys")
+def surveys(site_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, site_id)
+    return [serialize(row) for row in db.scalars(select(Survey).where(Survey.site_id == site_id).order_by(Survey.acquired_at))]
+
+
+@router.post("/surveys", status_code=201)
+def add_survey(data: SurveyInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, data.site_id)
+    values = data.model_dump(mode="json")
+    # Empty string is the existing on-disk representation of an unknown date.
+    # Never substitute upload time or the current date for acquisition evidence.
+    values["acquired_at"] = values["acquired_at"] or ""
+    survey = Survey(**values)
+    db.add(survey)
+    db.flush()
+    audit(db, user, survey.site_id, "survey.created", after=serialize(survey))
+    db.commit()
+    return serialize(survey)
+
+
+@router.patch("/surveys/{survey_id}")
+def edit_survey(survey_id: str, data: SurveyPatch, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    survey = db.scalar(select(Survey).where(Survey.id == survey_id).with_for_update())
+    if not survey:
+        raise HTTPException(404, "Survey not found")
+    ensure_site_access(db, user, survey.site_id)
+    check_revision(survey, data.revision)
+    if data.status in {"approved", "archived"} and user.role not in {"admin", "researcher"}:
+        raise HTTPException(403, "A researcher must approve or archive a survey")
+    values = data.model_dump(mode="json", exclude_unset=True, exclude={"revision", "reason"})
+    if "acquired_at" in values:
+        values["acquired_at"] = values["acquired_at"] or ""
+    if any(value is None for key, value in values.items() if key != "coverage"):
+        raise HTTPException(422, "Required survey fields cannot be null")
+    if values.get("status", survey.status) == "approved":
+        try:
+            date.fromisoformat(values.get("acquired_at", survey.acquired_at))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "An approved survey requires a verified acquisition date. Keep undated surveys as drafts until the date is known.")
+    before = serialize(survey)
+    for key, value in values.items():
+        setattr(survey, key, value)
+    survey.revision += 1
+    audit(db, user, survey.site_id, "survey.corrected", before=before, after=serialize(survey), reason=data.reason)
+    db.commit()
+    return serialize(survey)
+
+
+@router.get("/trees")
+def trees(site_id: str, survey_id: str | None = None, q: str = "", condition: str | None = None, review_status: str | None = None, plot: str | None = None, species: str | None = None, missing: bool = False, bbox: str | None = None, include_archived: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, site_id)
+    if survey_id:
+        get_survey(db, user, survey_id, site_id)
+    query = select(Tree).where(Tree.site_id == site_id)
+    if not include_archived:
+        query = query.where(Tree.archived.is_(False))
+    if q:
+        query = query.where(or_(Tree.tag.ilike(f"%{q}%"), Tree.id.ilike(f"%{q}%"), Tree.species.ilike(f"%{q}%")))
+    if plot:
+        query = query.where(Tree.plot == plot)
+    if species:
+        query = query.where(Tree.species == species)
+    bounds = None
+    if bbox:
+        try:
+            bounds = [float(v) for v in bbox.split(",")]
+            if len(bounds) != 4 or not (-180 <= bounds[0] < bounds[2] <= 180 and -90 <= bounds[1] < bounds[3] <= 90):
+                raise ValueError()
+        except ValueError:
+            raise HTTPException(422, "bbox must be west,south,east,north in WGS84")
+        # Dated geometry is filtered after applying its revision; current identities use the spatial index.
+        if not survey_id:
+            if db.bind.dialect.name == "postgresql":
+                query = query.where(text("ST_Intersects(trees.geom, ST_MakeEnvelope(:west,:south,:east,:north,4326))")).params(west=bounds[0], south=bounds[1], east=bounds[2], north=bounds[3])
+            else:
+                query = query.where(Tree.longitude.between(bounds[0], bounds[2]), Tree.latitude.between(bounds[1], bounds[3]))
+    records = list(db.scalars(query.order_by(Tree.tag)))
+    ids = [tree.id for tree in records]
+    observations = latest_observations(db, ids, survey_id, user.role == "viewer")
+    geometries = geometry_map(db, ids, survey_id)
+    output = []
+    for tree in records:
+        observation = observations.get(tree.id)
+        item = tree_view(tree, observation, geometries.get(tree.id), survey_id)
+        if condition and item["condition"] != condition:
+            continue
+        if review_status and (observation.status if observation else "missing") != review_status:
+            continue
+        if missing and observation and observation.dbh_cm is not None and observation.height_m is not None:
+            continue
+        if bounds and not (bounds[0] <= item["longitude"] <= bounds[2] and bounds[1] <= item["latitude"] <= bounds[3]):
+            continue
+        output.append(item)
+    return output
+
+
+@router.get("/trees/{tree_id}")
+def tree_detail(tree_id: str, survey_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    tree = get_tree(db, user, tree_id)
+    if survey_id:
+        get_survey(db, user, survey_id, tree.site_id)
+    observation = latest_observations(db, [tree.id], survey_id, user.role == "viewer").get(tree.id)
+    geometry = geometry_map(db, [tree.id], survey_id).get(tree.id)
+    output = tree_view(tree, observation, geometry, survey_id)
+    all_obs = list(db.scalars(select(Observation).where(Observation.tree_id == tree.id).order_by(Observation.observed_at.desc(), Observation.created_at.desc())))
+    output["observations"] = [serialize(row) for row in all_obs if user.role != "viewer" or row.status == "approved"]
+    output["audit"] = [serialize(row) for row in db.scalars(select(AuditEvent).where(AuditEvent.tree_id == tree.id).order_by(AuditEvent.created_at.desc()).limit(500))] if user.role != "viewer" else []
+    attachments = db.scalars(select(Attachment).where(Attachment.tree_id == tree.id).order_by(Attachment.created_at.desc()))
+    approved_surveys = {row.survey_id for row in all_obs if row.status == "approved"}
+    output["attachments"] = [{**serialize(row, {"stored_path"}), "url": f"/api/attachments/{row.id}/file"} for row in attachments if user.role != "viewer" or row.survey_id in approved_surveys]
+    output["geometry_history"] = [serialize(row) for row in db.scalars(select(TreeGeometryRevision).where(TreeGeometryRevision.tree_id == tree.id).order_by(TreeGeometryRevision.created_at.desc()))]
+    return output
+
+
+@router.post("/trees", status_code=201)
+def add_tree(data: TreeInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, data.site_id)
+    if data.survey_id:
+        get_survey(db, user, data.survey_id, data.site_id)
+    if data.crown_geojson is not None and not data.survey_id:
+        raise HTTPException(422, "Choose a survey to save a dated crown outline")
+    if db.scalar(select(Tree.id).where(Tree.site_id == data.site_id, Tree.tag == data.tag)):
+        raise HTTPException(409, "This tree tag already exists at the site")
+    tree = Tree(**data.model_dump(exclude={"survey_id"}), created_by=user.id)
+    db.add(tree)
+    db.flush()
+    if data.survey_id:
+        geometry_revision(db, tree, data.survey_id, user, "Initial tree geometry", data.model_dump())
+    audit(db, user, tree.site_id, "tree.created", after=serialize(tree), tree_id=tree.id)
+    db.commit()
+    return tree_detail(tree.id, data.survey_id, user, db)
+
+
+@router.patch("/trees/{tree_id}")
+def edit_tree(tree_id: str, data: TreePatch, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    tree = get_tree(db, user, tree_id, lock=True)
+    check_revision(tree, data.revision)
+    values = data.model_dump(exclude_unset=True, exclude={"revision", "reason", "survey_id"})
+    if not values:
+        raise HTTPException(422, "No changes supplied")
+    if any(value is None for key, value in values.items() if key not in {"crown_geojson", "position_accuracy_m"}):
+        raise HTTPException(422, "Required tree fields cannot be null")
+    if "crown_geojson" in values and not data.survey_id:
+        raise HTTPException(422, "Choose a survey to correct its crown outline")
+    if data.survey_id:
+        get_survey(db, user, data.survey_id, tree.site_id)
+    if "tag" in values and db.scalar(select(Tree.id).where(Tree.site_id == tree.site_id, Tree.tag == values["tag"], Tree.id != tree.id)):
+        raise HTTPException(409, "This tree tag already exists at the site")
+    before = serialize(tree)
+    if data.survey_id and set(values).intersection({"longitude", "latitude", "crown_geojson"}):
+        geometry_revision(db, tree, data.survey_id, user, data.reason, values)
+    for key, value in values.items():
+        if key != "crown_geojson":
+            setattr(tree, key, value)
+    tree.revision += 1
+    after = {**serialize(tree), "changed_fields": values, "survey_id": data.survey_id}
+    audit(db, user, tree.site_id, "tree.corrected", before=before, after=after, reason=data.reason, tree_id=tree.id)
+    db.commit()
+    return tree_detail(tree.id, data.survey_id, user, db)
+
+
+@router.post("/trees/{tree_id}/observations", status_code=201)
+def add_observation(tree_id: str, data: ObservationInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    tree = get_tree(db, user, tree_id, lock=True)
+    get_survey(db, user, data.survey_id, tree.site_id)
+    if tree.archived:
+        raise HTTPException(409, "Restore the archived tree before adding observations")
+    if latest_observations(db, [tree.id], data.survey_id):
+        raise HTTPException(409, "This tree already has an observation for this survey. Use Correct record to preserve its history.")
+    observation = Observation(tree_id=tree.id, observer_id=user.id, **data.model_dump(mode="json"))
+    db.add(observation)
+    db.flush()
+    audit(db, user, tree.site_id, "observation.created", after=serialize(observation), tree_id=tree.id)
+    db.commit()
+    return serialize(observation)
+
+
+def editable_observation(db, user, observation_id):
+    observation = db.scalar(select(Observation).where(Observation.id == observation_id).with_for_update())
+    if not observation:
+        raise HTTPException(404, "Observation not found")
+    tree = get_tree(db, user, observation.tree_id)
+    if db.scalar(select(Observation.id).where(Observation.supersedes_id == observation.id)):
+        raise HTTPException(409, "This observation has a newer revision. Open the current record.")
+    return observation, tree
+
+
+@router.post("/observations/{observation_id}/correct", status_code=201)
+def correct_observation(observation_id: str, data: ObservationCorrection, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    original, tree = editable_observation(db, user, observation_id)
+    check_revision(original, data.revision)
+    if user.role == "surveyor" and (original.observer_id != user.id or original.status == "approved"):
+        raise HTTPException(403, "Surveyors may correct their own unapproved observations; approved records require a researcher")
+    changes = data.model_dump(mode="json", exclude_unset=True, exclude={"revision", "reason"})
+    if not changes:
+        raise HTTPException(422, "No corrected values supplied")
+    if any(value is None for key, value in changes.items() if key not in {"dbh_cm", "height_m"}):
+        raise HTTPException(422, "Required observation fields cannot be null")
+    values = serialize(original, {"id", "created_at", "revision", "supersedes_id", "observer_id", "status", "reviewed_by", "reviewed_at"})
+    values.update(changes)
+    successor = Observation(**values, revision=original.revision + 1, supersedes_id=original.id, observer_id=user.id, status="draft")
+    db.add(successor)
+    db.flush()
+    audit(db, user, tree.site_id, "observation.corrected", before=serialize(original), after=serialize(successor), reason=data.reason, tree_id=tree.id)
+    db.commit()
+    return serialize(successor)
+
+
+@router.post("/observations/{observation_id}/review")
+def review_observation(observation_id: str, data: ReviewInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    observation, tree = editable_observation(db, user, observation_id)
+    if data.revision is not None:
+        check_revision(observation, data.revision)
+    if data.status in {"approved", "changes_requested"} and user.role not in {"researcher", "admin"}:
+        raise HTTPException(403, "A researcher must review observations")
+    if user.role == "surveyor" and observation.observer_id != user.id:
+        raise HTTPException(403, "Surveyors may submit only their own observations")
+    if observation.status == "approved":
+        raise HTTPException(409, "Approved observations require a correction before another review")
+    if data.status == "changes_requested" and len(data.reason) < 3:
+        raise HTTPException(422, "Explain the requested changes")
+    if data.status == "approved" and (observation.dbh_cm is None or observation.height_m is None) and not observation.missing_reason and observation.condition not in {"not_observed", "dead"}:
+        raise HTTPException(422, "Explain missing measurements before approving this observation")
+    before = serialize(observation)
+    observation.status = data.status
+    observation.revision += 1
+    observation.reviewed_by = user.id
+    observation.reviewed_at = now()
+    audit(db, user, tree.site_id, "observation.reviewed", before=before, after=serialize(observation), reason=data.reason, tree_id=tree.id)
+    db.commit()
+    return serialize(observation)
+
+
+@router.post("/trees/{tree_id}/attachments", status_code=201)
+async def upload_attachment(tree_id: str, file: UploadFile = File(...), survey_id: str | None = Form(None), user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    tree = get_tree(db, user, tree_id)
+    if survey_id:
+        get_survey(db, user, survey_id, tree.site_id)
+    content = await file.read(20 * 1024 * 1024 + 1)
+    if not content or len(content) > 20 * 1024 * 1024:
+        raise HTTPException(413, "Upload an image or PDF between 1 byte and 20 MB")
+    if content.startswith(b"%PDF-"):
+        media_type, suffix = "application/pdf", ".pdf"
+    else:
+        try:
+            with Image.open(io.BytesIO(content)) as candidate:
+                if candidate.format not in {"JPEG", "PNG", "WEBP"}:
+                    raise ValueError()
+                media_type = Image.MIME[candidate.format]
+                suffix = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[candidate.format]
+                candidate.verify()
+        except (UnidentifiedImageError, ValueError, OSError, Image.DecompressionBombError):
+            raise HTTPException(422, "Evidence must be a valid JPEG, PNG, WebP image, or PDF")
+    attachment_id = uid()
+    relative = Path("attachments") / f"{attachment_id}{suffix}"
+    target = ASSET_DIR / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    attachment = Attachment(id=attachment_id, tree_id=tree.id, survey_id=survey_id, filename=Path((file.filename or f"evidence{suffix}").replace("\\", "/")).name[:240], stored_path=relative.as_posix(), content_type=media_type, size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(), uploaded_by=user.id)
+    db.add(attachment)
+    db.flush()
+    audit(db, user, tree.site_id, "attachment.created", after=serialize(attachment, {"stored_path"}), tree_id=tree.id)
+    db.commit()
+    return {**serialize(attachment, {"stored_path"}), "url": f"/api/attachments/{attachment.id}/file"}
+
+
+@router.get("/attachments/{attachment_id}/file")
+def attachment_file(attachment_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    attachment = db.get(Attachment, attachment_id)
+    if not attachment:
+        raise HTTPException(404, "Attachment not found")
+    get_tree(db, user, attachment.tree_id)
+    if user.role == "viewer":
+        approved = db.scalar(select(Observation.id).where(Observation.tree_id == attachment.tree_id, Observation.survey_id == attachment.survey_id, Observation.status == "approved"))
+        if not approved:
+            raise HTTPException(403, "This evidence is not part of an approved observation")
+    target = (ASSET_DIR / attachment.stored_path).resolve()
+    if not target.is_relative_to(ASSET_DIR) or not target.is_file():
+        raise HTTPException(404, "Evidence file is unavailable")
+    return FileResponse(target, media_type=attachment.content_type, filename=attachment.filename, content_disposition_type="inline" if attachment.content_type.startswith("image/") else "attachment", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/layers")
+def layers(site_id: str, survey_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, site_id)
+    query = select(DatasetLayer).where(DatasetLayer.site_id == site_id)
+    if survey_id:
+        get_survey(db, user, survey_id, site_id)
+        query = query.where(DatasetLayer.survey_id == survey_id)
+    return [serialize(row) for row in db.scalars(query.order_by(DatasetLayer.created_at))]
+
+
+@router.post("/layers", status_code=201)
+def add_layer(data: LayerInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    get_survey(db, user, data.survey_id, data.site_id)
+    layer = DatasetLayer(**data.model_dump(), created_by=user.id)
+    db.add(layer)
+    db.flush()
+    audit(db, user, data.site_id, "layer.registered", after=serialize(layer))
+    db.commit()
+    return serialize(layer)
+
+
+def import_summary(batch):
+    return {"id": batch.id, "filename": batch.filename, "valid_rows": len(batch.rows), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "result": batch.result}
+
+
+@router.post("/imports/preview")
+async def import_preview(file: UploadFile = File(...), site_id: str = Form(...), survey_id: str = Form(...), user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    get_survey(db, user, survey_id, site_id)
+    content = await file.read(20 * 1024 * 1024 + 1)
+    if not content or len(content) > 20 * 1024 * 1024:
+        raise HTTPException(413, "Inventory imports must be between 1 byte and 20 MB")
+    sha = hashlib.sha256(content).hexdigest()
+    existing = db.scalar(select(ImportBatch).where(ImportBatch.site_id == site_id, ImportBatch.survey_id == survey_id, ImportBatch.sha256 == sha))
+    if existing:
+        return import_summary(existing)
+    try:
+        source = content.decode("utf-8-sig")
+        if source.lstrip().startswith("{"):
+            payload = json.loads(source)
+            if payload.get("type") != "FeatureCollection" or not isinstance(payload.get("features"), list):
+                raise ValueError("GeoJSON must contain a FeatureCollection")
+            raw_rows = []
+            for feature in payload["features"]:
+                if not isinstance(feature, dict) or not isinstance(feature.get("properties"), dict):
+                    raw_rows.append({"_error": "Every feature requires properties and Point geometry"})
+                    continue
+                row = dict(feature["properties"])
+                geometry = feature.get("geometry") or {}
+                coordinates = geometry.get("coordinates", [])
+                if geometry.get("type") != "Point" or not isinstance(coordinates, list) or len(coordinates) < 2:
+                    row["_error"] = "Inventory features require Point geometry in WGS84"
+                else:
+                    row["longitude"], row["latitude"] = coordinates[:2]
+                raw_rows.append(row)
+        else:
+            reader = csv.DictReader(io.StringIO(source))
+            if not reader.fieldnames or not {"tag", "longitude", "latitude"}.issubset(reader.fieldnames):
+                raise ValueError("CSV requires tag,longitude,latitude columns")
+            raw_rows = list(reader)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as error:
+        raise HTTPException(422, f"Unable to read inventory: {error}")
+    if len(raw_rows) > 10000 or not raw_rows:
+        raise HTTPException(422, "Import between 1 and 10,000 trees per batch")
+    rows, errors, seen = [], [], set()
+    existing_tags = set(db.scalars(select(Tree.tag).where(Tree.site_id == site_id)))
+    tree_fields = set(TreeInput.model_fields) - {"site_id", "survey_id", "crown_geojson"}
+    observation_fields = set(ObservationInput.model_fields) - {"survey_id"}
+    survey = db.get(Survey, survey_id)
+    for index, raw in enumerate(raw_rows, start=2):
+        try:
+            if "_error" in raw:
+                raise ValueError(raw["_error"])
+            clean = {key: value for key, value in raw.items() if value is not None and value != ""}
+            unknown = set(clean) - tree_fields - observation_fields
+            if unknown:
+                raise ValueError("Unrecognized columns: " + ", ".join(sorted(str(k) for k in unknown)))
+            tree_data = TreeInput(site_id=site_id, survey_id=survey_id, **{key: value for key, value in clean.items() if key in tree_fields})
+            if tree_data.tag in seen:
+                raise ValueError(f"Duplicate tag {tree_data.tag} within this import")
+            seen.add(tree_data.tag)
+            if tree_data.tag in existing_tags:
+                raise ValueError(f"Tag {tree_data.tag} already exists; use observation correction for existing trees")
+            has_observation = bool(set(clean).intersection(observation_fields - {"notes"}))
+            observation_data = None
+            if has_observation:
+                observed = {key: value for key, value in clean.items() if key in observation_fields}
+                observed.setdefault("observed_at", survey.acquired_at)
+                observation_data = ObservationInput(survey_id=survey_id, **observed).model_dump(mode="json")
+            rows.append({"row": index, "tree": tree_data.model_dump(mode="json"), "observation": observation_data})
+        except (ValidationError, ValueError, TypeError) as error:
+            errors.append({"row": index, "tag": str(raw.get("tag", "")), "message": str(error)[:2000]})
+    batch = ImportBatch(site_id=site_id, survey_id=survey_id, filename=Path((file.filename or "inventory.csv").replace("\\", "/")).name[:240], sha256=sha, rows=rows, errors=errors, created_by=user.id)
+    db.add(batch)
+    db.commit()
+    return import_summary(batch)
+
+
+@router.post("/imports/{batch_id}/commit")
+def commit_import(batch_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
+    if not batch:
+        raise HTTPException(404, "Import preview not found")
+    ensure_site_access(db, user, batch.site_id)
+    if batch.status == "committed":
+        return {**batch.result, "already_committed": True}
+    if batch.errors:
+        raise HTTPException(422, "Resolve all preview errors and upload the corrected file before committing")
+    tags = [row["tree"]["tag"] for row in batch.rows]
+    duplicates = list(db.scalars(select(Tree.tag).where(Tree.site_id == batch.site_id, Tree.tag.in_(tags))))
+    if duplicates:
+        raise HTTPException(409, {"message": "Some tree tags were added after preview. Upload a revised file.", "tags": duplicates})
+    tree_ids = []
+    observation_count = 0
+    for item in batch.rows:
+        values = {key: value for key, value in item["tree"].items() if key != "survey_id"}
+        tree = Tree(**values, created_by=user.id)
+        db.add(tree)
+        db.flush()
+        tree_ids.append(tree.id)
+        geometry_revision(db, tree, batch.survey_id, user, f"Inventory import {batch.id}", values)
+        if item["observation"]:
+            db.add(Observation(tree_id=tree.id, observer_id=user.id, **item["observation"]))
+            observation_count += 1
+        audit(db, user, batch.site_id, "tree.imported", after=serialize(tree), reason=f"Import {batch.id}", tree_id=tree.id)
+    batch.status, batch.committed_at = "committed", now()
+    batch.result = {"id": batch.id, "trees_created": len(tree_ids), "observations_created": observation_count, "tree_ids": tree_ids}
+    audit(db, user, batch.site_id, "import.committed", after=batch.result)
+    db.commit()
+    return {**batch.result, "already_committed": False}
+
+
+@router.get("/imports")
+def imports(site_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    ensure_site_access(db, user, site_id)
+    return [import_summary(row) for row in db.scalars(select(ImportBatch).where(ImportBatch.site_id == site_id).order_by(ImportBatch.created_at.desc()))]
+
+
+def safe_csv_cell(value):
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
+@router.get("/exports/trees")
+def export_trees(site_id: str, survey_id: str | None = None, format: str = Query("csv", pattern="^(csv|geojson)$"), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    records = trees(site_id=site_id, survey_id=survey_id, user=user, db=db)
+    properties = []
+    for row in records:
+        observation = row["observation"] or {}
+        properties.append({"id": row["id"], "tag": row["tag"], "plot": row["plot"], "species": row["species"], "longitude": row["longitude"], "latitude": row["latitude"], "survey_id": survey_id, "observed_at": observation.get("observed_at"), "dbh_cm": observation.get("dbh_cm"), "height_m": observation.get("height_m"), "condition": row["condition"], "review_status": observation.get("status"), "observation_id": observation.get("id"), "tree_revision": row["revision"]})
+    headers = {"Content-Disposition": f'attachment; filename="primestep-inventory.{format}"', "Cache-Control": "private, no-store"}
+    if format == "geojson":
+        return Response(json.dumps({"type": "FeatureCollection", "site_id": site_id, "survey_id": survey_id, "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [row["longitude"], row["latitude"]]}, "properties": row} for row in properties]}), media_type="application/geo+json", headers=headers)
+    output = io.StringIO(newline="")
+    fields = list(properties[0]) if properties else ["id", "tag", "longitude", "latitude"]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows({key: safe_csv_cell(value) for key, value in row.items()} for row in properties)
+    return Response(output.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+
+
+@router.get("/admin/users")
+def users(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    memberships = list(db.scalars(select(Membership)))
+    return [{**user_view(row), "site_ids": [membership.site_id for membership in memberships if membership.user_id == row.id]} for row in db.scalars(select(User).order_by(User.name))]
+
+
+@router.post("/admin/users", status_code=201)
+def create_user(data: UserInput, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if db.scalar(select(User.id).where(User.email == data.email.lower())):
+        raise HTTPException(409, "This email already has an account")
+    for site_id in set(data.site_ids):
+        ensure_site_access(db, user, site_id)
+    account = User(name=data.name, email=data.email.lower(), role=data.role, password_hash=password_hash(data.password))
+    db.add(account)
+    db.flush()
+    for site_id in set(data.site_ids):
+        db.add(Membership(user_id=account.id, site_id=site_id))
+        audit(db, user, site_id, "user.created", after=user_view(account))
+    db.commit()
+    return {**user_view(account), "site_ids": data.site_ids}
+
+
+@router.patch("/admin/users/{user_id}")
+def edit_user(user_id: str, data: UserPatch, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    account = db.get(User, user_id)
+    if not account:
+        raise HTTPException(404, "User not found")
+    if account.id == user.id and (data.active is False or data.role not in {None, "admin"}):
+        raise HTTPException(409, "An administrator cannot deactivate or demote their own session")
+    for site_id in set(data.site_ids or []):
+        ensure_site_access(db, user, site_id)
+    before = user_view(account)
+    values = data.model_dump(exclude_unset=True)
+    if any(value is None for value in values.values()):
+        raise HTTPException(422, "Account fields cannot be null")
+    if "password" in values:
+        account.password_hash = password_hash(values.pop("password"))
+    requested_sites = values.pop("site_ids", None)
+    old_memberships = list(db.scalars(select(Membership).where(Membership.user_id == account.id)))
+    if requested_sites is not None:
+        for member in old_memberships:
+            db.delete(member)
+        db.flush()
+        for site_id in set(requested_sites):
+            db.add(Membership(user_id=account.id, site_id=site_id))
+    for key, value in values.items():
+        setattr(account, key, value)
+    for session in db.scalars(select(LoginSession).where(LoginSession.user_id == account.id)):
+        db.delete(session)
+    for site_id in set(requested_sites or []) | {membership.site_id for membership in old_memberships}:
+        audit(db, user, site_id, "user.updated", before=before, after=user_view(account))
+    db.commit()
+    return user_view(account)

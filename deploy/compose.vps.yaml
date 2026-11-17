@@ -1,0 +1,63 @@
+name: nyamplung
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: primestep
+      POSTGRES_USER: primestep
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a private production password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U primestep -d primestep"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+  app:
+    image: nyamplung:${RELEASE_TAG:?Set an immutable release tag}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql+psycopg://primestep:${POSTGRES_PASSWORD}@db:5432/primestep_live
+      ASSET_DIR: /data/assets
+      DEMO_SEED: "false"
+      COOKIE_SECURE: "true"
+      ALLOWED_ORIGINS: https://nyamplung.komunitech.id
+      MAX_SCAN_BYTES: "1073741824"
+    ports: ["127.0.0.1:8049:8000"]
+    volumes:
+      - /opt/nyamplung/shared/assets:/data/assets
+    read_only: true
+    tmpfs: ["/tmp:size=1536m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    mem_limit: 6g
+    cpus: 2.0
+    pids_limit: 256
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).read()"]
+      interval: 30s
+      timeout: 8s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+volumes:
+  database:
+networks:
+  default:
+    ipam:
+      config: [{subnet: 172.30.49.0/24}]
