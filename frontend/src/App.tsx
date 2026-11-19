@@ -98,12 +98,6 @@ export default function App() {
     user = boot?.user,
     canEdit = !!user && user.role !== "viewer",
     isAdmin = user?.role === "admin";
-  console.log("DEBUG", {
-    siteDemo: site?.is_demo,
-    surveyDemo: survey?.is_demo,
-    surveyId,
-    trees: trees.length,
-  });
 
   useEffect(() => {
     if (user && user.role !== "admin" && page === "settings") {
@@ -225,10 +219,17 @@ export default function App() {
     ).length,
     observedCount = trees.filter((t) => t.observation).length;
 
+  // Karbon per pohon untuk peta, tabel, dan petak plot.
+  // Hasil hitung otomatis (belum disetujui) ikut ditampilkan; kalau sebuah pohon
+  // punya estimasi yang sudah disetujui, nilai itulah yang dipakai.
   const carbonValues = Object.fromEntries(
     [...estimates]
       .reverse()
-      .filter((e) => e.status === "approved" && !e.stale && e.carbon_kg != null)
+      .filter((e) => !e.stale && e.carbon_kg != null)
+      .sort(
+        (a, b) =>
+          Number(a.status === "approved") - Number(b.status === "approved")
+      )
       .map((e) => [e.tree_id, e.carbon_kg])
   );
 

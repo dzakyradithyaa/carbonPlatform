@@ -21,14 +21,12 @@ import {
   Download,
   MapPin,
   RotateCcw,
-  Layers,
-  Crosshair,
 } from "lucide-react";
 import { query } from "../api";
 import type { Scan, Site, Survey, Tree, User } from "../types";
 import { formatNumber, conditionLabels } from "../types";
 import { Badge, Empty, ErrorNote, Spinner } from "./UI";
-import TreePanel from "./TreePanel";
+import MapRightPanel, { layerKey } from "./MapRightPanel";
 import DataImportModal from "./DataImportModal";
 import { t } from "../theme";
 import {
@@ -667,6 +665,12 @@ export function MapToolbar(
         >
           Stok karbon
         </option>
+        <option
+          value="plot_grid"
+          style={{ color: "#191919", background: "#ffffff" }}
+        >
+          Petak karbon 10×10 m
+        </option>
       </select>
     </label>
   );
@@ -1183,12 +1187,10 @@ export default function MapPage(p: Props) {
   const drawerDragStart = useRef<number | null>(null);
   const suppressDrawerClick = useRef(false);
   const [drawerSearch, setDrawerSearch] = useState("");
-  const [detailExpanded, setDetailExpanded] = useState(true);
 
   const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
   const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null);
   const [exportHovered, setExportHovered] = useState(false);
-  const [detailToggleHover, setDetailToggleHover] = useState(false);
   const [drawerHandleHover, setDrawerHandleHover] = useState(false);
 
   // Sinkronisasi & tampilan layer GeoTIFF (.tiff)
@@ -1196,7 +1198,7 @@ export default function MapPage(p: Props) {
   const [showMultispectral, setShowMultispectral] = useState(true);
   const [multispectralOpacity, setMultispectralOpacity] = useState(0.85);
   const [multispectralFocusSeq, setMultispectralFocusSeq] = useState(0);
-  const [flyBtnHover, setFlyBtnHover] = useState(false);
+  const [msLayerKey, setMsLayerKey] = useState("");
   const justImportedTiffRef = useRef(false);
   const refreshRef = useRef(p.refresh);
   refreshRef.current = p.refresh;
@@ -1266,6 +1268,34 @@ export default function MapPage(p: Props) {
     ? p.scanId
     : "";
 
+  // Daftar layer multispektral untuk dropdown di panel kanan
+  const msLayers = useMemo(() => {
+    const list: any[] = [];
+    const seen = new Set<string>();
+    const add = (layer: any) => {
+      if (!layer?.tile_url) return;
+      const key = layerKey(layer);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      list.push(layer);
+    };
+    add(multispectral);
+    p.layers.forEach(add);
+    return list;
+  }, [multispectral, p.layers]);
+
+  const activeMs =
+    msLayers.find((layer) => layerKey(layer) === msLayerKey) ||
+    msLayers[0] ||
+    null;
+
+  // Klik layer di panel: tampilkan layernya lalu arahkan kamera peta ke datanya
+  const selectMsLayer = (key: string) => {
+    setMsLayerKey(key);
+    setShowMultispectral(true);
+    setMultispectralFocusSeq((n) => n + 1);
+  };
+
   const inventory = useMemo(
     () =>
       visibleTrees.filter((tree) => {
@@ -1321,144 +1351,6 @@ export default function MapPage(p: Props) {
           background: "#e7e9e9",
         }}
       >
-        {/* Kontrol Layer Basemap Multispektral (.tiff) di pojok kiri bawah peta */}
-        {multispectral && p.mode !== "3d" && (
-          <div
-            style={{
-              position: "absolute",
-              bottom: 14,
-              left: 14,
-              zIndex: 12,
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              padding: "8px 10px",
-              borderRadius: 8,
-              background: "rgba(255, 255, 255, 0.96)",
-              border: "1px solid #dfe3e7",
-              boxShadow: "0 4px 14px rgba(25, 25, 25, 0.12)",
-              fontSize: 11.5,
-              maxWidth: 280,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  cursor: "pointer",
-                  fontWeight: 600,
-                  color: DARK_GREEN,
-                  minWidth: 0,
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={showMultispectral}
-                  onChange={(e) => setShowMultispectral(e.target.checked)}
-                  style={{ accentColor: DARK_GREEN, flex: "none" }}
-                />
-                <Layers size={13.5} style={{ flex: "none" }} />
-                <span
-                  title={multispectral.name}
-                  style={{
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {multispectral.name || "Multispektral"} (
-                  {String(multispectral.composite || "rgb").toUpperCase()})
-                </span>
-              </label>
-
-              {multispectral.crs && (
-                <span
-                  style={{
-                    fontSize: 10,
-                    color: "#68717a",
-                    background: "#f1f3f5",
-                    padding: "1px 5px",
-                    borderRadius: 4,
-                    flex: "none",
-                  }}
-                >
-                  {multispectral.crs}
-                </span>
-              )}
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
-            >
-              {showMultispectral && (
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1}
-                  step={0.05}
-                  value={multispectralOpacity}
-                  onChange={(e) =>
-                    setMultispectralOpacity(Number(e.target.value))
-                  }
-                  title="Transparansi layer multispektral"
-                  style={{
-                    flex: 1,
-                    minWidth: 64,
-                    accentColor: DARK_GREEN,
-                    cursor: "pointer",
-                  }}
-                />
-              )}
-
-              {Array.isArray(multispectral.bounds) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMultispectral(true);
-                    setMultispectralFocusSeq((n) => n + 1);
-                  }}
-                  onMouseEnter={() => setFlyBtnHover(true)}
-                  onMouseLeave={() => setFlyBtnHover(false)}
-                  title="Arahkan kamera peta ke lokasi GeoTIFF"
-                  style={{
-                    height: 24,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    padding: "0 8px",
-                    borderRadius: 5,
-                    border: "1px solid #cce3d4",
-                    background: flyBtnHover ? "#e3f1e8" : DARK_GREEN_TINT,
-                    color: DARK_GREEN,
-                    fontFamily: "inherit",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    whiteSpace: "nowrap",
-                    cursor: "pointer",
-                    marginLeft: "auto",
-                  }}
-                >
-                  <Crosshair size={12} />
-                  <span>Arahkan</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
         {/* Kanvas Peta 2D / 3D LiDAR */}
         <div
           style={{
@@ -1515,9 +1407,9 @@ export default function MapPage(p: Props) {
                 carbonValues={p.carbonValues}
                 layer={activeLayer}
                 multispectral={
-                  showMultispectral && multispectral
+                  showMultispectral && activeMs
                     ? {
-                        ...multispectral,
+                        ...activeMs,
                         opacity: multispectralOpacity,
                         focusSeq: multispectralFocusSeq,
                       }
@@ -1563,126 +1455,32 @@ export default function MapPage(p: Props) {
           </Suspense>
         </div>
 
-        {/* Panel Detail Pohon Terpilih */}
-        {p.selectedTree && !isDemoContext && (
-          <aside
-            aria-label="Detail pohon terpilih"
-            style={{
-              position: "absolute",
-              top: 14,
-              right: 14,
-              width: isSmallMobile ? "calc(100% - 28px)" : 350,
-              maxHeight: isTableExpanded
-                ? "calc(100% - 260px)"
-                : "calc(100% - 66px)",
-              background: "#ffffff",
-              border: "1px solid #dfe3e7",
-              borderRadius: 9,
-              boxShadow: "0 8px 24px rgba(25, 25, 25, 0.14)",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              zIndex: 12,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: "8px 10px 8px 12px",
-                background: "#191919",
-                color: "#ffffff",
-                flex: "none",
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  letterSpacing: "0.03em",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {p.selectedTree.tag}
-                {p.selectedTree.species ? ` · ${p.selectedTree.species}` : ""}
-              </span>
-
-              <div
-                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setDetailExpanded((v) => !v)}
-                  onMouseEnter={() => setDetailToggleHover(true)}
-                  onMouseLeave={() => setDetailToggleHover(false)}
-                  title={detailExpanded ? "Ciutkan panel" : "Perluas panel"}
-                  aria-label={
-                    detailExpanded ? "Ciutkan panel" : "Perluas panel"
-                  }
-                  style={{
-                    width: 24,
-                    height: 24,
-                    display: "grid",
-                    placeItems: "center",
-                    border: 0,
-                    borderRadius: 5,
-                    background: detailToggleHover
-                      ? "rgba(255, 255, 255, 0.12)"
-                      : "transparent",
-                    color: "#e5e7eb",
-                    cursor: "pointer",
-                  }}
-                >
-                  {detailExpanded ? (
-                    <ChevronUp size={14} />
-                  ) : (
-                    <ChevronDown size={14} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => p.setSelectedId(null)}
-                  title="Tutup detail pohon"
-                  aria-label="Tutup detail pohon"
-                  style={{
-                    width: 24,
-                    height: 24,
-                    display: "grid",
-                    placeItems: "center",
-                    border: 0,
-                    borderRadius: 5,
-                    background: "transparent",
-                    color: "#d1d5db",
-                    cursor: "pointer",
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-
-            {detailExpanded && (
-              <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
-                <TreePanel
-                  treeId={p.selectedTree.id}
-                  siteId={p.site.id}
-                  survey={p.survey}
-                  surveys={p.surveys}
-                  user={p.user}
-                  refreshKey={p.refresh}
-                  onClose={() => p.setSelectedId(null)}
-                  onEdit={(tree) => p.setDialog({ type: "tree", tree })}
-                  onSaved={() => p.setRefresh(p.refresh + 1)}
-                  onInspect={() => p.setMode("3d")}
-                  notify={p.notify}
-                />
-              </div>
-            )}
-          </aside>
+        {/* Panel kanan: Detail pohon + Data layer multispektral */}
+        {!isDemoContext && (
+          <MapRightPanel
+            site={p.site}
+            survey={p.survey}
+            surveys={p.surveys}
+            user={p.user}
+            trees={trees}
+            carbonValues={p.carbonValues}
+            selectedTree={p.selectedTree}
+            refresh={p.refresh}
+            isTableExpanded={isTableExpanded}
+            isSmallMobile={isSmallMobile}
+            msLayers={msLayers}
+            activeLayerKey={activeMs ? layerKey(activeMs) : ""}
+            showLayer={showMultispectral}
+            opacity={multispectralOpacity}
+            onSelectLayer={selectMsLayer}
+            onToggleLayer={setShowMultispectral}
+            onOpacity={setMultispectralOpacity}
+            onClearTree={() => p.setSelectedId(null)}
+            onEdit={(tree) => p.setDialog({ type: "tree", tree })}
+            onSaved={() => p.setRefresh(p.refresh + 1)}
+            onInspect={() => p.setMode("3d")}
+            notify={p.notify}
+          />
         )}
 
         {/* Laci Tabel Inventaris Bawah (Terpusat & Ringkas, Tidak Full Width) */}

@@ -22,6 +22,8 @@ import {
   uploadWithProgress,
 } from "./UploadProgress";
 import type { UploadProgressState } from "./UploadProgress";
+import ImportStepper from "./ImportStepper";
+import type { StepState } from "./ImportStepper";
 
 type ImportTab = "csv" | "multispectral" | "lidar";
 
@@ -849,6 +851,7 @@ export default function DataImportModal({
   const [submitHover, setSubmitHover] = useState(false);
   const [focusedField, setFocusedField] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [importDone, setImportDone] = useState(false);
 
   const activeXhrRef = useRef<XMLHttpRequest | null>(null);
   const [uploadState, setUploadState] =
@@ -879,7 +882,7 @@ export default function DataImportModal({
   const [lidarError, setLidarError] = useState("");
 
   const isUploading = uploadState.phase !== "idle";
-  const isBusy = isUploading || csvCommitBusy;
+  const isBusy = isUploading || csvCommitBusy || importDone;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -888,6 +891,12 @@ export default function DataImportModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isBusy, onClose]);
+
+  // Tampilkan tahap "Selesai" sebentar sebelum modal ditutup
+  function finishImport(message: string) {
+    setImportDone(true);
+    window.setTimeout(() => onSaved(message), 900);
+  }
 
   async function handleCsvSelected(selected: File | null) {
     setCsvError("");
@@ -935,13 +944,13 @@ export default function DataImportModal({
       loadedBytes: 0,
       totalBytes: 0,
       speedBps: 0,
-      label: "Menyimpan data pohon ke peta…",
+      label: "Menghitung karbon per pohon & menyimpan ke peta…",
     });
     try {
       const res = await post<any>(`/imports/${preview.id}/commit`, {});
       const count = res?.trees_created ?? preview.valid_rows ?? 0;
       setUploadState(INITIAL_UPLOAD_STATE);
-      onSaved(`${count} data pohon berhasil disimpan ke ${survey.name}.`);
+      finishImport(`${count} data pohon berhasil disimpan ke ${survey.name}.`);
     } catch (e: any) {
       setUploadState(INITIAL_UPLOAD_STATE);
       setCsvError(e?.message || "Gagal menyimpan data ke survei.");
@@ -969,7 +978,7 @@ export default function DataImportModal({
           activeXhrRef.current = xhr;
         },
       });
-      onSaved(`Layer GeoTIFF berhasil dipasang ke ${survey.name}.`);
+      finishImport(`Layer GeoTIFF berhasil dipasang ke ${survey.name}.`);
     } catch (e: any) {
       setTifError(e?.message || "Gagal memproses berkas GeoTIFF.");
     } finally {
@@ -998,7 +1007,7 @@ export default function DataImportModal({
           activeXhrRef.current = xhr;
         },
       });
-      onSaved(`Pemindaian LiDAR berhasil diunggah ke ${survey.name}.`);
+      finishImport(`Pemindaian LiDAR berhasil diunggah ke ${survey.name}.`);
     } catch (e: any) {
       setLidarError(e?.message || "Gagal memproses berkas LiDAR.");
     } finally {
@@ -1025,6 +1034,27 @@ export default function DataImportModal({
       : Boolean(
           lidarFile && (coordState === "local" || lidarCrs.trim().length > 0)
         );
+
+  const stepLabels =
+    tab === "csv"
+      ? ["Mengunggah", "Menghitung karbon", "Selesai"]
+      : ["Mengunggah", "Memproses", "Selesai"];
+
+  const stepStates: StepState[] | null = importDone
+    ? ["done", "done", "done"]
+    : tab === "csv"
+    ? csvCommitBusy
+      ? ["done", "active", "pending"]
+      : isUploading
+      ? ["active", "pending", "pending"]
+      : preview
+      ? ["done", "pending", "pending"]
+      : null
+    : isUploading
+    ? uploadState.phase === "processing"
+      ? ["done", "active", "pending"]
+      : ["active", "pending", "pending"]
+    : null;
 
   const fieldFocusStyle = (name: string): CSSProperties =>
     focusedField === name
@@ -1192,6 +1222,10 @@ export default function DataImportModal({
             state={uploadState}
             onCancel={() => activeXhrRef.current?.abort()}
           />
+
+          {stepStates && (
+            <ImportStepper labels={stepLabels} states={stepStates} />
+          )}
 
           {tab === "csv" && (
             <>

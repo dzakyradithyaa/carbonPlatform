@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { Site, Tree } from "../types";
 import { useWidth } from "../theme";
+import { buildCarbonGrid, GRID_LEGEND } from "../utils/branchCarbon";
 
 // MapLibre 6 needs an explicit bundled worker, including its shared module.
 maplibregl.setWorkerUrl(mapWorkerUrl);
@@ -437,6 +438,46 @@ export default function TreeMap(props: Props) {
       });
       map.addSource("trees", { type: "geojson", data: empty });
       map.addSource("crowns", { type: "geojson", data: empty });
+
+      // Petak analisis plot (grid 10×10 m, rata-rata karbon). Ditambahkan sebelum layer
+      // pohon supaya titik dan tajuk pohon tetap tampil di atas petak.
+      map.addSource("plot-grid", { type: "geojson", data: empty });
+      map.addLayer({
+        id: "plot-grid-fill",
+        type: "fill",
+        source: "plot-grid",
+        layout: { visibility: "none" },
+        paint: { "fill-color": ["get", "color"], "fill-opacity": 0.55 },
+      });
+      map.addLayer({
+        id: "plot-grid-line",
+        type: "line",
+        source: "plot-grid",
+        layout: { visibility: "none" },
+        paint: {
+          "line-color": "#ffffff",
+          "line-width": 1,
+          "line-opacity": 0.9,
+        },
+      });
+      map.addLayer({
+        id: "plot-grid-label",
+        type: "symbol",
+        source: "plot-grid",
+        minzoom: 18,
+        layout: {
+          visibility: "none",
+          "text-field": ["get", "label"],
+          "text-size": 11,
+          "text-font": ["Open Sans Regular"],
+        },
+        paint: {
+          "text-color": "#191919",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": 1.5,
+        },
+      });
+
       map.addLayer({
         id: "tree-crown-fill",
         type: "fill",
@@ -673,6 +714,36 @@ export default function TreeMap(props: Props) {
     ready,
   ]);
 
+  // Petak analisis plot: rata-rata karbon pohon per petak 10×10 m
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const on = props.colorMode === "plot_grid";
+    for (const id of ["plot-grid-fill", "plot-grid-line", "plot-grid-label"]) {
+      if (map.getLayer(id))
+        map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+    }
+    const source = map.getSource("plot-grid") as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (!source) return;
+    source.setData(
+      on
+        ? buildCarbonGrid(
+            props.trees,
+            props.carbonValues || {},
+            props.site.latitude
+          )
+        : empty
+    );
+  }, [
+    ready,
+    props.colorMode,
+    props.trees,
+    props.carbonValues,
+    props.site.latitude,
+  ]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -761,7 +832,7 @@ export default function TreeMap(props: Props) {
     );
   }, [ready, props.multispectral?.opacity, props.multispectral?.tile_url]);
 
-  // Zoom / arahkan kamera ke lokasi GeoTIFF saat tombol "Arahkan" ditekan atau selesai upload
+  // Zoom / arahkan kamera ke lokasi GeoTIFF saat layer dipilih, tombol "Arahkan" ditekan, atau selesai upload
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map || !props.multispectral?.focusSeq) return;
@@ -815,10 +886,14 @@ export default function TreeMap(props: Props) {
       ? "Status tinjauan"
       : props.colorMode === "carbon"
       ? "Stok karbon"
+      : props.colorMode === "plot_grid"
+      ? "Karbon per petak"
       : "Kondisi pohon";
 
   const legendItems: string[][] =
-    props.colorMode === "review"
+    props.colorMode === "plot_grid"
+      ? GRID_LEGEND
+      : props.colorMode === "review"
       ? [
           ["#398268", "Disetujui"],
           ["#daa04c", "Diajukan"],
