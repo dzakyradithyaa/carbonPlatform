@@ -3,19 +3,24 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import math
 import os
 from pathlib import Path
+import struct
 from typing import Literal
 from uuid import uuid4
 
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from PIL import Image
 from pydantic import BaseModel, Field
+from pyproj import CRS as PyprojCRS, Transformer
 from sqlalchemy import Boolean, Column, Float, Integer, JSON, String, UniqueConstraint, select, update
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .auth import current_user, ensure_site_access, require_editor, require_reviewer
 from .db import ASSET_DIR, Base, get_db
@@ -25,7 +30,11 @@ from .lidar_classification import classification_display, parse_classes
 from .lidar_preview_cache import file_signature, preview_selection_cache, sample_matching_blocks
 from .lidar_io import COLUMNS, WIDTH, apply_transform, frame_to_lonlat, ingest, lonlat_to_frame, metric_crs, source_points, transformed_bounds
 
+Image.MAX_IMAGE_PIXELS = None
+
 router = APIRouter(prefix="/api", tags=["LiDAR"])
+
+MAX_LIDAR_BYTES_DEFAULT = 3 * 1024 * 1024 * 1024  # 3 GB (3072 MB)
 
 
 def uid():
@@ -191,8 +200,170 @@ def scan_detail(scan_id: str, db: Session = Depends(get_db), user=Depends(curren
     return serialize_scan(db, get_scan(db, user, scan_id))
 
 
+def _finalize_scan_ingest(
+    *,
+    db: Session,
+    user,
+    scan_id: str,
+    raw: Path,
+    analysis: Path,
+    filename: str,
+    size: int,
+    checksum_hex: str,
+    site_id: str,
+    survey: Survey,
+    name: str,
+    acquisition_type: str,
+    coordinate_state: str,
+    crs: str,
+    units: str,
+    vertical_reference: str,
+    acquired_at: str,
+    device: str,
+    axis_convention: str,
+    mapping: dict,
+):
+    metadata = ingest(raw, analysis, coordinate_state=coordinate_state, crs=crs or None, units=units, axis_map=mapping)
+    if coordinate_state == "referenced":
+        check_site_location(db, site_id, crs, metadata["bounds"])
+    if acquired_at:
+        datetime.fromisoformat(acquired_at.replace("Z", "+00:00"))
+    scan = Scan(
+        id=scan_id,
+        site_id=site_id,
+        survey_id=survey.id,
+        name=name.strip(),
+        filename=Path(filename).name,
+        raw_path=str(raw),
+        analysis_path=str(analysis),
+        source_sha256=checksum_hex,
+        point_count=metadata["point_count"],
+        bounds=metadata["bounds"],
+        attributes=metadata["attributes"],
+        coordinate_state=coordinate_state,
+        crs=crs or None,
+        source_units=units,
+        units="m",
+        vertical_reference=vertical_reference,
+        acquisition_type=acquisition_type,
+        acquired_at=acquired_at or survey.acquired_at,
+        device=device,
+        axis_convention=axis_convention,
+        manifest={**metadata, "source_bytes": size, "axis_map": mapping, "preview_method": "deterministic bounded stratified sample", "analysis_complete": True},
+        created_by=user.id,
+    )
+    db.add(scan)
+    db.commit()
+    return serialize_scan(db, scan)
+
+
+@router.post("/scans/stream", status_code=201)
+async def upload_scan_stream(
+    request: Request,
+    filename: str = Query(...),
+    site_id: str = Query(...),
+    survey_id: str = Query(...),
+    name: str = Query(...),
+    acquisition_type: Literal["aerial", "ground", "mobile", "unknown"] = Query("unknown"),
+    coordinate_state: Literal["local", "referenced"] = Query(...),
+    crs: str = Query(""),
+    units: str = Query("m"),
+    vertical_reference: str = Query("unknown"),
+    acquired_at: str = Query(""),
+    device: str = Query("unknown"),
+    axis_convention: str = Query("x=east,y=north,z=up"),
+    axis_map: str = Query("{}"),
+    db: Session = Depends(get_db),
+    user=Depends(require_editor),
+):
+    ensure_site_access(db, user, site_id)
+    survey = db.get(Survey, survey_id)
+    if survey is None or survey.site_id != site_id:
+        raise HTTPException(422, "The survey must belong to the selected site.")
+    if not name.strip() or len(name) > 200:
+        raise HTTPException(422, "Provide a scan name of 1–200 characters.")
+    if axis_convention != "x=east,y=north,z=up":
+        raise HTTPException(422, "Reorder axes into x=east,y=north,z=up using axis_map before import.")
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in {".csv", ".las", ".laz"}:
+        raise HTTPException(422, "Upload a CSV, LAS, or LAZ scan.")
+
+    scan_id = uid()
+    directory = asset_dir(scan_id)
+    raw, analysis = directory / f"source{suffix}", directory / "analysis.f64"
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
+    checksum = hashlib.sha256()
+    size = 0
+
+    try:
+        mapping = json.loads(axis_map)
+        if not isinstance(mapping, dict) or any(not isinstance(v, str) for v in mapping.values()):
+            raise ValueError("axis_map must be a JSON object mapping attribute names to CSV columns.")
+        buf = bytearray()
+        with raw.open("xb") as output:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > limit:
+                    raise ValueError(f"Scan exceeds the configured {limit // 1024 // 1024} MB (3 GB) upload limit.")
+                checksum.update(chunk)
+                buf.extend(chunk)
+                if len(buf) >= 4 * 1024 * 1024:
+                    output.write(buf)
+                    buf.clear()
+            if buf:
+                output.write(buf)
+
+        return await run_in_threadpool(
+            _finalize_scan_ingest,
+            db=db,
+            user=user,
+            scan_id=scan_id,
+            raw=raw,
+            analysis=analysis,
+            filename=filename,
+            size=size,
+            checksum_hex=checksum.hexdigest(),
+            site_id=site_id,
+            survey=survey,
+            name=name,
+            acquisition_type=acquisition_type,
+            coordinate_state=coordinate_state,
+            crs=crs,
+            units=units,
+            vertical_reference=vertical_reference,
+            acquired_at=acquired_at,
+            device=device,
+            axis_convention=axis_convention,
+            mapping=mapping,
+        )
+    except Exception as exc:
+        db.rollback()
+        for path in (raw, analysis):
+            if path.exists():
+                path.unlink()
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.post("/scans", status_code=201)
-def upload_scan(file: UploadFile = File(...), site_id: str = Form(...), survey_id: str = Form(...), name: str = Form(...), acquisition_type: Literal["aerial", "ground", "mobile", "unknown"] = Form("unknown"), coordinate_state: Literal["local", "referenced"] = Form(...), crs: str = Form(""), units: str = Form(...), vertical_reference: str = Form("unknown"), acquired_at: str = Form(""), device: str = Form("unknown"), axis_convention: str = Form("x=east,y=north,z=up"), axis_map: str = Form("{}"), db: Session = Depends(get_db), user=Depends(require_editor)):
+def upload_scan(
+    file: UploadFile = File(...),
+    site_id: str = Form(...),
+    survey_id: str = Form(...),
+    name: str = Form(...),
+    acquisition_type: Literal["aerial", "ground", "mobile", "unknown"] = Form("unknown"),
+    coordinate_state: Literal["local", "referenced"] = Form(...),
+    crs: str = Form(""),
+    units: str = Form(...),
+    vertical_reference: str = Form("unknown"),
+    acquired_at: str = Form(""),
+    device: str = Form("unknown"),
+    axis_convention: str = Form("x=east,y=north,z=up"),
+    axis_map: str = Form("{}"),
+    db: Session = Depends(get_db),
+    user=Depends(require_editor),
+):
     ensure_site_access(db, user, site_id)
     survey = db.get(Survey, survey_id)
     if survey is None or survey.site_id != site_id:
@@ -207,7 +378,7 @@ def upload_scan(file: UploadFile = File(...), site_id: str = Form(...), survey_i
     scan_id = uid()
     directory = asset_dir(scan_id)
     raw, analysis = directory / f"source{suffix}", directory / "analysis.f64"
-    limit = int(os.environ.get("MAX_SCAN_BYTES", str(1024 * 1024 * 1024)))
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
     checksum = hashlib.sha256()
     size = 0
     try:
@@ -215,21 +386,34 @@ def upload_scan(file: UploadFile = File(...), site_id: str = Form(...), survey_i
         if not isinstance(mapping, dict) or any(not isinstance(v, str) for v in mapping.values()):
             raise ValueError("axis_map must be a JSON object mapping attribute names to CSV columns.")
         with raw.open("xb") as output:
-            while chunk := file.file.read(1024 * 1024):
+            while chunk := file.file.read(4 * 1024 * 1024):
                 size += len(chunk)
                 if size > limit:
-                    raise ValueError(f"Scan exceeds the configured {limit // 1024 // 1024} MB upload limit.")
+                    raise ValueError(f"Scan exceeds the configured {limit // 1024 // 1024} MB (3 GB) upload limit.")
                 checksum.update(chunk)
                 output.write(chunk)
-        metadata = ingest(raw, analysis, coordinate_state=coordinate_state, crs=crs or None, units=units, axis_map=mapping)
-        if coordinate_state == "referenced":
-            check_site_location(db, site_id, crs, metadata["bounds"])
-        if acquired_at:
-            datetime.fromisoformat(acquired_at.replace("Z", "+00:00"))
-        scan = Scan(id=scan_id, site_id=site_id, survey_id=survey_id, name=name.strip(), filename=Path(file.filename).name, raw_path=str(raw), analysis_path=str(analysis), source_sha256=checksum.hexdigest(), point_count=metadata["point_count"], bounds=metadata["bounds"], attributes=metadata["attributes"], coordinate_state=coordinate_state, crs=crs or None, source_units=units, units="m", vertical_reference=vertical_reference, acquisition_type=acquisition_type, acquired_at=acquired_at or survey.acquired_at, device=device, axis_convention=axis_convention, manifest={**metadata, "source_bytes": size, "axis_map": mapping, "preview_method": "deterministic bounded stratified sample", "analysis_complete": True}, created_by=user.id)
-        db.add(scan)
-        db.commit()
-        return serialize_scan(db, scan)
+        return _finalize_scan_ingest(
+            db=db,
+            user=user,
+            scan_id=scan_id,
+            raw=raw,
+            analysis=analysis,
+            filename=file.filename or f"scan{suffix}",
+            size=size,
+            checksum_hex=checksum.hexdigest(),
+            site_id=site_id,
+            survey=survey,
+            name=name,
+            acquisition_type=acquisition_type,
+            coordinate_state=coordinate_state,
+            crs=crs,
+            units=units,
+            vertical_reference=vertical_reference,
+            acquired_at=acquired_at,
+            device=device,
+            axis_convention=axis_convention,
+            mapping=mapping,
+        )
     except (ValueError, UnicodeError, OSError, RuntimeError) as exc:
         db.rollback()
         for path in (raw, analysis):
@@ -248,6 +432,7 @@ def download_scan(scan_id: str, db: Session = Depends(get_db), user=Depends(curr
 def download_analysis(scan_id: str, registration_version: int | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
     scan = get_scan(db, user, scan_id)
     current = frame(db, scan, registration_version)
+
     def rows():
         data = source_points(Path(scan.analysis_path), scan.point_count)
         yield ",".join([*COLUMNS, "source_point_index", "registration_version"]) + "\n"
@@ -255,6 +440,7 @@ def download_analysis(scan_id: str, registration_version: int | None = None, db:
             chunk = np.array(data[start:start + 10_000])
             chunk[:, :3] = apply_transform(chunk[:, :3], current["matrix"], current["already_applied"])
             yield "".join(",".join([*(format(v, ".15g") if math.isfinite(v) else "" for v in row), str(start + i), str(current["registration_version"])]) + "\n" for i, row in enumerate(chunk))
+
     return StreamingResponse(rows(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="scan-{scan.id}-registration-{current["registration_version"]}.csv"', "Cache-Control": "private, no-store"})
 
 
@@ -271,7 +457,18 @@ def parse_bounds(value):
 
 
 @router.get("/scans/{scan_id}/points")
-def preview_points(scan_id: str, limit: int = Query(20_000, ge=1, le=100_000), offset: int = Query(0, ge=0), budget: int = Query(100_000, ge=100, le=500_000), bounds: str | None = None, registration_version: int | None = None, color_by: Literal["rgb", "elevation", "classification", "height_above_ground", "intensity", "segment"] = "rgb", classes: str | None = None, db: Session = Depends(get_db), user=Depends(current_user)):
+def preview_points(
+    scan_id: str,
+    limit: int = Query(20_000, ge=1, le=100_000),
+    offset: int = Query(0, ge=0),
+    budget: int = Query(100_000, ge=100, le=500_000),
+    bounds: str | None = None,
+    registration_version: int | None = None,
+    color_by: Literal["rgb", "elevation", "classification", "height_above_ground", "intensity", "segment"] = "rgb",
+    classes: str | None = None,
+    db: Session = Depends(get_db),
+    user=Depends(current_user),
+):
     scan = get_scan(db, user, scan_id)
     current = frame(db, scan, registration_version)
     selected_classes = parse_classes(classes)
@@ -280,11 +477,10 @@ def preview_points(scan_id: str, limit: int = Query(20_000, ge=1, le=100_000), o
     data = source_points(Path(scan.analysis_path), scan.point_count)
     crop = parse_bounds(bounds)
     class_column = COLUMNS.index("classification")
-    # Filter the COMPLETE source before sampling, so rare selected classes do not
-    # disappear in a pre-decimated overview. Work buffers stay chunk-bounded.
     if crop is not None or selected_classes is not None:
         index = scan.manifest.get("spatial_index")
         directory = Path(scan.analysis_path).parent / index["directory"] if index else None
+
         def spatial_blocks():
             if crop is not None and directory and (directory / "index.json").is_file():
                 from .lidar_index import indexed_blocks
@@ -296,6 +492,7 @@ def preview_points(scan_id: str, limit: int = Query(20_000, ge=1, le=100_000), o
                     else:
                         xyz = apply_transform(data[start:start + 50_000, :3], current["matrix"], current["already_applied"])
                         yield start + np.flatnonzero(np.all((xyz >= crop[:3]) & (xyz <= crop[3:]), axis=1))
+
         def matching_blocks():
             if selected_classes == ():
                 return
@@ -303,8 +500,7 @@ def preview_points(scan_id: str, limit: int = Query(20_000, ge=1, le=100_000), o
                 if selected_classes is not None:
                     block = block[np.isin(data[block, class_column], selected_classes)]
                 yield block
-        # Authorization and frame resolution above run on EVERY request. Cache
-        # only bounded selected IDs, never an authorization result or full cloud.
+
         key = (
             scan.id, file_signature(Path(scan.analysis_path)), scan.source_sha256,
             scan.manifest.get("analysis_sha256"), scan.point_count,
@@ -347,7 +543,26 @@ def preview_points(scan_id: str, limit: int = Query(20_000, ge=1, le=100_000), o
             color = np.column_stack((.18 + .72 * normalized, .75 - .2 * normalized, .70 - .5 * normalized))
             color[~finite] = [.4, .4, .4]
     sample_count = min(matched_count, budget)
-    return {"positions": (xyz - origin).reshape(-1).tolist(), "colors": np.clip(color, 0, 1).reshape(-1).tolist(), "point_indices": indices.tolist(), "classifications": classifications, "classification_legend": classification_legend, "total": scan.point_count, "matched_total": matched_count, "sample_total": sample_count, "next_offset": offset + len(indices) if offset + len(indices) < sample_count else None, "origin": origin.tolist(), "bounds": current["bounds"], "crs": current["crs"], "coordinate_state": current["coordinate_state"], "registration_version": current["registration_version"], "color_by": actual_color, "units": "m", "is_decimated": sample_count < matched_count, "analysis_complete": True}
+    return {
+        "positions": (xyz - origin).reshape(-1).tolist(),
+        "colors": np.clip(color, 0, 1).reshape(-1).tolist(),
+        "point_indices": indices.tolist(),
+        "classifications": classifications,
+        "classification_legend": classification_legend,
+        "total": scan.point_count,
+        "matched_total": matched_count,
+        "sample_total": sample_count,
+        "next_offset": offset + len(indices) if offset + len(indices) < sample_count else None,
+        "origin": origin.tolist(),
+        "bounds": current["bounds"],
+        "crs": current["crs"],
+        "coordinate_state": current["coordinate_state"],
+        "registration_version": current["registration_version"],
+        "color_by": actual_color,
+        "units": "m",
+        "is_decimated": sample_count < matched_count,
+        "analysis_complete": True,
+    }
 
 
 class ControlPair(BaseModel):
@@ -431,7 +646,17 @@ def add_registration(scan_id: str, payload: RegistrationInput, db: Session = Dep
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Registration changed. Reload and retry.")
-    record = Registration(scan_id=scan.id, version=version, target_crs=payload.target_crs, matrix=payload.matrix, already_applied=payload.already_applied, evidence={**payload.model_dump(), "control_residuals_m": residuals, "checkpoint_residuals_m": cp_residuals, "transform_convention": "row-major target = M × original_source_metric; never composed with previous versions", "global_shift_application": "metadata only; restored in source export or included once in matrix", "independent_accuracy_assessed": bool(payload.checkpoints)}, fit_rms_m=rms, checkpoint_rms_m=cp_rms, operator_id=user.id)
+    record = Registration(
+        scan_id=scan.id,
+        version=version,
+        target_crs=payload.target_crs,
+        matrix=payload.matrix,
+        already_applied=payload.already_applied,
+        evidence={**payload.model_dump(), "control_residuals_m": residuals, "checkpoint_residuals_m": cp_residuals, "transform_convention": "row-major target = M × original_source_metric; never composed with previous versions", "global_shift_application": "metadata only; restored in source export or included once in matrix", "independent_accuracy_assessed": bool(payload.checkpoints)},
+        fit_rms_m=rms,
+        checkpoint_rms_m=cp_rms,
+        operator_id=user.id,
+    )
     db.add(record)
     db.commit()
     db.refresh(scan)
@@ -586,6 +811,537 @@ def review_evidence(scan_id: str, collection: Literal["links", "annotations"], i
     return evidence_view(item, scan)
 
 
+# ---------------------------------------------------------------- Multispectral GeoTIFF Basemap (.tiff)
+
+def multispectral_dir(survey_id: str) -> Path:
+    path = ASSET_DIR / "multispectral" / survey_id
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _tile_bounds_3857(z: int, x: int, y: int):
+    origin = 20037508.342789244
+    n = 2 ** z
+    tile_span = (2 * origin) / n
+    min_x = -origin + x * tile_span
+    max_x = min_x + tile_span
+    max_y = origin - y * tile_span
+    min_y = max_y - tile_span
+    return min_x, min_y, max_x, max_y
+
+
+def _read_tiff_ifd_tags(tif_path: Path) -> dict[int, tuple]:
+    """Baca tag header IFD0 GeoTIFF/BigTIFF (< 16 KB) tanpa memuat piksel gambar."""
+    type_sizes = {
+        1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1,
+        7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8,
+        16: 8, 17: 8, 18: 8,
+    }
+    type_formats = {
+        1: "B", 2: "s", 3: "H", 4: "I", 5: "II", 6: "b",
+        7: "B", 8: "h", 9: "i", 10: "ii", 11: "f", 12: "d",
+        16: "Q", 17: "q", 18: "Q",
+    }
+    tags: dict[int, tuple] = {}
+    with tif_path.open("rb") as f:
+        header = f.read(16)
+        if len(header) < 8:
+            return tags
+        endian = "<" if header[:2] == b"II" else ">" if header[:2] == b"MM" else None
+        if endian is None:
+            return tags
+        version = struct.unpack(f"{endian}H", header[2:4])[0]
+        is_big = version == 43
+        if is_big:
+            if len(header) < 16:
+                return tags
+            ifd_offset = struct.unpack(f"{endian}Q", header[8:16])[0]
+            f.seek(ifd_offset)
+            count_raw = f.read(8)
+            if len(count_raw) < 8:
+                return tags
+            num_entries = struct.unpack(f"{endian}Q", count_raw)[0]
+            entry_size, inline_limit = 20, 8
+        else:
+            ifd_offset = struct.unpack(f"{endian}I", header[4:8])[0]
+            f.seek(ifd_offset)
+            count_raw = f.read(2)
+            if len(count_raw) < 2:
+                return tags
+            num_entries = struct.unpack(f"{endian}H", count_raw)[0]
+            entry_size, inline_limit = 12, 4
+
+        entries_buf = f.read(min(num_entries, 512) * entry_size)
+        for i in range(len(entries_buf) // entry_size):
+            chunk = entries_buf[i * entry_size : (i + 1) * entry_size]
+            if is_big:
+                tag_id, dtype, count = struct.unpack(f"{endian}HHQ", chunk[:12])
+                val_bytes = chunk[12:20]
+            else:
+                tag_id, dtype, count = struct.unpack(f"{endian}HHI", chunk[:8])
+                val_bytes = chunk[8:12]
+
+            unit_size = type_sizes.get(dtype)
+            fmt_char = type_formats.get(dtype)
+            if not unit_size or not fmt_char or count == 0:
+                continue
+            total_bytes = unit_size * count
+            if total_bytes <= inline_limit:
+                raw_data = val_bytes[:total_bytes]
+            else:
+                offset = struct.unpack(f"{endian}{'Q' if is_big else 'I'}", val_bytes)[0]
+                f.seek(offset)
+                raw_data = f.read(total_bytes)
+            if len(raw_data) < total_bytes:
+                continue
+
+            if dtype == 2:
+                tags[tag_id] = (raw_data.decode("utf-8", errors="ignore"),)
+            elif dtype in (5, 10):
+                vals = struct.unpack(f"{endian}{count * 2}{fmt_char[0]}", raw_data)
+                tags[tag_id] = tuple(
+                    vals[2 * k] / vals[2 * k + 1] if vals[2 * k + 1] else 0.0
+                    for k in range(count)
+                )
+            else:
+                tags[tag_id] = struct.unpack(f"{endian}{count}{fmt_char}", raw_data)
+    return tags
+
+
+def _resolve_geotiff_crs(tags: dict[int, tuple], fallback_crs: str) -> str:
+    geokeys = tags.get(34735)
+    ascii_params = (tags.get(34737) or ("",))[0]
+    citation_candidate = ""
+
+    if geokeys and len(geokeys) >= 4:
+        num_keys = int(geokeys[3])
+        for idx in range(num_keys):
+            base = 4 + idx * 4
+            if base + 3 >= len(geokeys):
+                break
+            key_id, tiff_tag_loc, count, val_offset = [int(v) for v in geokeys[base : base + 4]]
+            if key_id in (3072, 2048) and tiff_tag_loc == 0 and val_offset not in (0, 32767):
+                return f"EPSG:{val_offset}"
+            if key_id in (3073, 1026, 2049) and tiff_tag_loc == 34737 and ascii_params:
+                part = ascii_params[val_offset : val_offset + count].strip("|\x00 ")
+                if part and not citation_candidate:
+                    citation_candidate = part.split("|")[0].strip()
+
+    for candidate in (fallback_crs.strip(), citation_candidate):
+        if not candidate:
+            continue
+        try:
+            crs_obj = PyprojCRS.from_user_input(candidate)
+            auth = crs_obj.to_authority()
+            return f"{auth[0]}:{auth[1]}" if auth else crs_obj.to_wkt()
+        except Exception:
+            if candidate == fallback_crs.strip():
+                raise ValueError(f"Kode CRS '{candidate}' tidak dikenali. Gunakan format seperti EPSG:32749.")
+
+    raise ValueError(
+        "GeoTIFF tidak mencantumkan kode EPSG; isi kolom CRS Sumber (mis. EPSG:32749)."
+    )
+
+
+def _decode_with_tifffile(tif_path: Path, box: tuple[int, int, int, int], step: int) -> np.ndarray:
+    """Membaca window raster via tifffile secara hemat memori (tile-by-tile / memmap)."""
+    import tifffile  # type: ignore
+
+    c0, r0, c1, r1 = box
+    with tifffile.TiffFile(tif_path) as tf:
+        page = tf.pages[0]
+        if page.is_tiled:
+            tw, tl = int(page.tilewidth), int(page.tilelength)
+            tiles_across = math.ceil(page.imagewidth / tw)
+            tiles_down = math.ceil(page.imagelength / tl)
+            tx0 = max(0, c0 // tw)
+            tx1 = min(tiles_across, math.ceil(c1 / tw))
+            ty0 = max(0, r0 // tl)
+            ty1 = min(tiles_down, math.ceil(r1 / tl))
+
+            is_planar = page.planarconfig == 2 and page.samplesperpixel > 1
+            planes = int(page.samplesperpixel) if is_planar else 1
+            ch = int(page.samplesperpixel)
+            out_h = max(1, (ty1 - ty0) * tl)
+            out_w = max(1, (tx1 - tx0) * tw)
+            canvas = np.zeros((out_h, out_w, ch), dtype=np.float32)
+
+            fh = tf.filehandle
+            jpegtables = getattr(page, "jpegtables", None)
+            offsets = page.dataoffsets
+            bytecounts = page.databytecounts
+
+            for p in range(planes):
+                for ty in range(ty0, ty1):
+                    for tx in range(tx0, tx1):
+                        idx = (p * tiles_down + ty) * tiles_across + tx
+                        if idx >= len(offsets):
+                            continue
+                        offset = offsets[idx]
+                        bytecount = bytecounts[idx]
+                        if offset == 0 or bytecount == 0:
+                            continue
+                        fh.seek(offset)
+                        raw_tile = fh.read(bytecount)
+                        decoded, _, _ = page.decode(raw_tile, idx, jpegtables=jpegtables)
+                        tile_arr = np.squeeze(decoded)
+                        y_off = (ty - ty0) * tl
+                        x_off = (tx - tx0) * tw
+                        if is_planar:
+                            if tile_arr.ndim == 2:
+                                h_t, w_t = tile_arr.shape
+                                canvas[y_off : y_off + h_t, x_off : x_off + w_t, p] = tile_arr
+                        else:
+                            if tile_arr.ndim == 2:
+                                tile_arr = tile_arr[..., None]
+                            h_t, w_t, c_t = tile_arr.shape
+                            canvas[y_off : y_off + h_t, x_off : x_off + w_t, :c_t] = tile_arr
+
+            sub_r0 = max(0, r0 - ty0 * tl)
+            sub_c0 = max(0, c0 - tx0 * tw)
+            return canvas[sub_r0 : sub_r0 + (r1 - r0) : step, sub_c0 : sub_c0 + (c1 - c0) : step]
+
+        if int(page.compression) == 1:
+            mem = page.asarray(out="memmap")
+            if mem.ndim == 3 and mem.shape[0] <= 12 and mem.shape[2] > 12:
+                arr = np.moveaxis(mem[:, r0:r1:step, c0:c1:step], 0, -1).astype(np.float32)
+            else:
+                arr = np.asarray(mem[r0:r1:step, c0:c1:step], dtype=np.float32)
+            return arr[..., None] if arr.ndim == 2 else arr
+
+        arr = np.asarray(page.asarray()[r0:r1:step, c0:c1:step], dtype=np.float32)
+        if arr.ndim == 3 and arr.shape[0] <= 12 and arr.shape[2] > 12:
+            arr = np.moveaxis(arr, 0, -1)
+        return arr[..., None] if arr.ndim == 2 else arr
+
+
+def _open_raster_window(tif_path: Path, box: tuple[int, int, int, int], max_dim: int = 1024) -> np.ndarray:
+    """Baca potongan window raster secara hemat memori (Pillow atau tifffile)."""
+    c0, r0, c1, r1 = box
+    win_w, win_h = max(1, c1 - c0), max(1, r1 - r0)
+    step = max(1, math.ceil(max(win_w, win_h) / max_dim))
+
+    try:
+        with Image.open(tif_path) as img:
+            crop = img.crop((c0, r0, c1, r1))
+            if step > 1:
+                crop = crop.resize(
+                    (max(1, win_w // step), max(1, win_h // step)),
+                    Image.Resampling.BILINEAR,
+                )
+            arr = np.asarray(crop, dtype=np.float32)
+            return arr[..., None] if arr.ndim == 2 else arr
+    except Exception as pil_exc:
+        try:
+            return _decode_with_tifffile(tif_path, box, step)
+        except ModuleNotFoundError as mod_exc:
+            raise ValueError(
+                "Backend memerlukan paket 'tifffile' dan 'imagecodecs'. Jalankan: pip install tifffile imagecodecs"
+            ) from mod_exc
+        except Exception as tif_exc:
+            raise ValueError(
+                f"Format GeoTIFF tidak dapat didekode ({tif_exc or pil_exc}). Pastikan imagecodecs terpasang (pip install tifffile imagecodecs)."
+            ) from tif_exc
+
+
+def _parse_geotiff_metadata(tif_path: Path, fallback_crs: str = "") -> dict:
+    tags = _read_tiff_ifd_tags(tif_path)
+    width = int((tags.get(256) or (0,))[0])
+    height = int((tags.get(257) or (0,))[0])
+
+    if width <= 0 or height <= 0:
+        with Image.open(tif_path) as img:
+            width, height = img.size
+
+    src_crs = _resolve_geotiff_crs(tags, fallback_crs)
+
+    pixel_scale = tags.get(33550)
+    tiepoints = tags.get(33922)
+    transform_tag = tags.get(34264)
+
+    if transform_tag and len(transform_tag) >= 8:
+        px_w = float(transform_tag[0])
+        rot_x = float(transform_tag[1])
+        origin_x = float(transform_tag[3])
+        rot_y = float(transform_tag[4])
+        px_h = float(transform_tag[5])
+        origin_y = float(transform_tag[7])
+    elif pixel_scale and len(pixel_scale) >= 2 and tiepoints and len(tiepoints) >= 6:
+        sx, sy = float(pixel_scale[0]), float(pixel_scale[1])
+        ti, tj, _, tx, ty, _ = [float(v) for v in tiepoints[:6]]
+        px_w, rot_x, origin_x = sx, 0.0, tx - ti * sx
+        rot_y, px_h, origin_y = 0.0, -sy, ty + tj * sy
+    else:
+        raise ValueError(
+            "Berkas TIFF tidak memiliki tag koordinat GeoTIFF (ModelTiepoint / ModelPixelScale)."
+        )
+
+    corners_col = np.array([0.0, float(width), float(width), 0.0])
+    corners_row = np.array([0.0, 0.0, float(height), float(height)])
+    corners_sx = origin_x + corners_col * px_w + corners_row * rot_x
+    corners_sy = origin_y + corners_col * rot_y + corners_row * px_h
+
+    to_4326 = Transformer.from_crs(src_crs, "EPSG:4326", always_xy=True)
+    lons, lats = to_4326.transform(corners_sx, corners_sy)
+    to_3857 = Transformer.from_crs(src_crs, "EPSG:3857", always_xy=True)
+    mx, my = to_3857.transform(corners_sx, corners_sy)
+
+    cw, ch_box = min(width, 1024), min(height, 1024)
+    sc0 = max(0, (width - cw) // 2)
+    sr0 = max(0, (height - ch_box) // 2)
+    arr = _open_raster_window(tif_path, (sc0, sr0, sc0 + cw, sr0 + ch_box), max_dim=512)
+
+    band_count = arr.shape[2]
+    band_stats = []
+    for b in range(min(band_count, 6)):
+        ch = arr[..., b]
+        if band_count == 4 and b < 3:
+            alpha_mask = arr[..., 3] > 0
+            ch = ch[alpha_mask] if alpha_mask.any() else ch
+        finite = ch[np.isfinite(ch) & (ch > 0)] if np.any(ch > 0) else ch[np.isfinite(ch)]
+        if finite.size > 0:
+            lo, hi = np.percentile(finite, [2, 98]).tolist()
+            if hi <= lo:
+                hi = lo + 1.0
+        else:
+            lo, hi = 0.0, 255.0
+        band_stats.append([float(lo), float(hi)])
+
+    return {
+        "crs": src_crs,
+        "width": int(width),
+        "height": int(height),
+        "band_count": int(band_count),
+        "geotransform": [origin_x, px_w, rot_x, origin_y, rot_y, px_h],
+        "band_stats": band_stats,
+        "bounds": [float(np.min(lons)), float(np.min(lats)), float(np.max(lons)), float(np.max(lats))],
+        "bounds_3857": [float(np.min(mx)), float(np.min(my)), float(np.max(mx)), float(np.max(my))],
+    }
+
+
+@router.get("/surveys/{survey_id}/multispectral")
+def get_survey_multispectral(survey_id: str, db: Session = Depends(get_db), user=Depends(current_user)):
+    survey = db.get(Survey, survey_id)
+    if survey is None:
+        raise HTTPException(404, "Survey not found.")
+    ensure_site_access(db, user, survey.site_id)
+    meta_file = ASSET_DIR / "multispectral" / survey_id / "meta.json"
+    if not meta_file.is_file():
+        return {"available": False}
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    version = meta.get("updated_at", "1")
+    return {
+        "available": True,
+        "name": meta.get("name", "Ortomosaik Multispektral"),
+        "composite": meta.get("composite", "rgb"),
+        "crs": meta.get("crs", "EPSG:4326"),
+        "bounds": meta.get("bounds"),
+        "tile_url": f"/api/surveys/{survey_id}/multispectral/tiles/{{z}}/{{x}}/{{y}}.png?v={version}",
+    }
+
+
+@router.post("/surveys/{survey_id}/multispectral", status_code=201)
+async def upload_survey_multispectral(
+    survey_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(require_editor),
+):
+    survey = db.get(Survey, survey_id)
+    if survey is None:
+        raise HTTPException(404, "Survey not found.")
+    ensure_site_access(db, user, survey.site_id)
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    is_multipart = "multipart/form-data" in content_type
+
+    if is_multipart:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "file"):
+            raise HTTPException(422, "Berkas GeoTIFF tidak ditemukan.")
+        filename = getattr(upload, "filename", None) or "multispektral.tif"
+        site_id = str(form.get("site_id") or "")
+        name = str(form.get("name") or "")
+        composite = str(form.get("composite") or "rgb")
+        crs = str(form.get("crs") or "")
+    else:
+        qp = request.query_params
+        filename = qp.get("filename") or "multispektral.tif"
+        site_id = qp.get("site_id") or ""
+        name = qp.get("name") or ""
+        composite = qp.get("composite") or "rgb"
+        crs = qp.get("crs") or ""
+
+    if site_id and survey.site_id != site_id:
+        raise HTTPException(422, "Survei tidak sesuai dengan lokasi terpilih.")
+
+    suffix = Path(filename).suffix.lower()
+    if suffix not in {".tif", ".tiff"}:
+        raise HTTPException(422, "Unggah berkas citra berformat .tif atau .tiff.")
+
+    directory = multispectral_dir(survey_id)
+    target_tif = directory / "source.tif"
+    tmp_tif = directory / "source.tmp.tif"
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
+    size = 0
+
+    try:
+        if is_multipart:
+            with tmp_tif.open("wb") as out:
+                while chunk := upload.file.read(4 * 1024 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("Ukuran berkas melebihi batas maksimal 3 GB.")
+                    out.write(chunk)
+        else:
+            buf = bytearray()
+            with tmp_tif.open("wb") as out:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("Ukuran berkas melebihi batas maksimal 3 GB.")
+                    buf.extend(chunk)
+                    if len(buf) >= 4 * 1024 * 1024:
+                        out.write(buf)
+                        buf.clear()
+                if buf:
+                    out.write(buf)
+
+        if size == 0:
+            raise ValueError("Berkas yang diunggah kosong (0 byte).")
+
+        info = await run_in_threadpool(_parse_geotiff_metadata, tmp_tif, crs)
+        tmp_tif.replace(target_tif)
+        meta = {
+            **info,
+            "name": name.strip() or Path(filename).stem,
+            "composite": composite,
+            "updated_at": str(int(datetime.now(timezone.utc).timestamp())),
+        }
+        (directory / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        return get_survey_multispectral(survey_id, db=db, user=user)
+    except Exception as exc:
+        if tmp_tif.exists():
+            tmp_tif.unlink()
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _transparent_tile_response() -> Response:
+    buf = io.BytesIO()
+    Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.get("/surveys/{survey_id}/multispectral/tiles/{z}/{x}/{y}.png")
+def multispectral_tile(survey_id: str, z: int, x: int, y: int):
+    directory = ASSET_DIR / "multispectral" / survey_id
+    tif_path = directory / "source.tif"
+    meta_path = directory / "meta.json"
+    if not tif_path.is_file() or not meta_path.is_file():
+        raise HTTPException(404, "Layer multispektral tidak ditemukan.")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    src_crs = meta.get("crs", "EPSG:4326")
+    composite = meta.get("composite", "rgb")
+    gt = meta.get("geotransform")
+    width = int(meta.get("width", 0))
+    height = int(meta.get("height", 0))
+    b_3857 = meta.get("bounds_3857")
+    band_stats = meta.get("band_stats") or [[0.0, 255.0]] * 6
+
+    if not gt or width <= 0 or height <= 0:
+        return _transparent_tile_response()
+
+    min_mx, min_my, max_mx, max_my = _tile_bounds_3857(z, x, y)
+    if b_3857 and (max_mx < b_3857[0] or min_mx > b_3857[2] or max_my < b_3857[1] or min_my > b_3857[3]):
+        return _transparent_tile_response()
+
+    origin_x, px_w, rot_x, origin_y, rot_y, px_h = [float(v) for v in gt]
+    det = px_w * px_h - rot_x * rot_y
+    if abs(det) < 1e-18:
+        return _transparent_tile_response()
+
+    xs_3857 = min_mx + (np.arange(256, dtype=np.float64) + 0.5) * ((max_mx - min_mx) / 256.0)
+    ys_3857 = max_my - (np.arange(256, dtype=np.float64) + 0.5) * ((max_my - min_my) / 256.0)
+    grid_mx, grid_my = np.meshgrid(xs_3857, ys_3857)
+
+    transformer = Transformer.from_crs("EPSG:3857", src_crs, always_xy=True)
+    grid_sx, grid_sy = transformer.transform(grid_mx, grid_my)
+
+    dx = grid_sx - origin_x
+    dy = grid_sy - origin_y
+    cols = np.floor((dx * px_h - dy * rot_x) / det).astype(np.int64)
+    rows = np.floor((-dx * rot_y + dy * px_w) / det).astype(np.int64)
+
+    valid = (cols >= 0) & (cols < width) & (rows >= 0) & (rows < height)
+    if not valid.any():
+        return _transparent_tile_response()
+
+    r0, r1 = int(rows[valid].min()), int(rows[valid].max()) + 1
+    c0, c1 = int(cols[valid].min()), int(cols[valid].max()) + 1
+    win_w, win_h = max(1, c1 - c0), max(1, r1 - r0)
+    step = max(1, math.ceil(max(win_w, win_h) / 512))
+
+    patch = _open_raster_window(tif_path, (c0, r0, c1, r1), max_dim=512)
+    ph, pw = patch.shape[:2]
+    pr = np.clip((rows[valid] - r0) // step, 0, ph - 1)
+    pc = np.clip((cols[valid] - c0) // step, 0, pw - 1)
+    sampled = patch[pr, pc]
+
+    channels = sampled.shape[1]
+    rgba = np.zeros((256, 256, 4), dtype=np.uint8)
+
+    def scale_channel(vals: np.ndarray, stat_idx: int) -> np.ndarray:
+        lo, hi = band_stats[min(stat_idx, len(band_stats) - 1)]
+        if hi <= lo:
+            hi = lo + 1.0
+        return np.clip((vals - lo) / (hi - lo) * 255.0, 0.0, 255.0).astype(np.uint8)
+
+    alpha_vals = np.full(sampled.shape[0], 255, dtype=np.uint8)
+    if channels == 4 and composite == "rgb":
+        alpha_vals = np.where(sampled[:, 3] > 0, 255, 0).astype(np.uint8)
+
+    if composite in {"ndvi", "ndre"} and channels >= 4:
+        red_ch = sampled[:, 2 if composite == "ndvi" else min(3, channels - 1)]
+        nir_ch = sampled[:, min(4, channels - 1) if channels >= 5 else 3]
+        denom = nir_ch + red_ch
+        nz = np.abs(denom) > 1e-6
+        idx_val = np.zeros_like(red_ch)
+        idx_val[nz] = (nir_ch[nz] - red_ch[nz]) / denom[nz]
+        t_norm = np.clip((idx_val + 0.2) / 1.0, 0.0, 1.0)
+        out_r = (230.0 * (1.0 - t_norm)).astype(np.uint8)
+        out_g = (60.0 + 175.0 * t_norm).astype(np.uint8)
+        out_b = (45.0 * (1.0 - t_norm)).astype(np.uint8)
+    elif channels >= 3:
+        if composite == "cir" and channels >= 4:
+            out_r = scale_channel(sampled[:, 3], 3)
+            out_g = scale_channel(sampled[:, 0], 0)
+            out_b = scale_channel(sampled[:, 1], 1)
+        else:
+            out_r = scale_channel(sampled[:, 0], 0)
+            out_g = scale_channel(sampled[:, 1], 1)
+            out_b = scale_channel(sampled[:, 2], 2)
+    else:
+        gray = scale_channel(sampled[:, 0], 0)
+        out_r = out_g = out_b = gray
+
+    rgba[valid, 0] = out_r
+    rgba[valid, 1] = out_g
+    rgba[valid, 2] = out_b
+    rgba[valid, 3] = alpha_vals
+
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    return Response(
+        buf.getvalue(),
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
 def seed_demo_scans(db):
     """Deterministic synthetic crowns/stems; no fabricated field measurements."""
     site = db.get(Site, "demo-site")
@@ -598,7 +1354,6 @@ def seed_demo_scans(db):
             continue
         directory = asset_dir(scan_id)
         raw, analysis = directory / "source.csv", directory / "analysis.f64"
-        # Only these exact unregistered demo output files may be replaced after a failed seed.
         for path in (raw, analysis):
             if path.exists():
                 path.unlink()
@@ -625,7 +1380,31 @@ def seed_demo_scans(db):
             for row in rows:
                 dest.write(",".join(format(v, ".9f") for v in row) + "\n")
         metadata = ingest(raw, analysis, coordinate_state="referenced", crs="EPSG:32749", units="m")
-        scan = Scan(id=scan_id, site_id=site.id, survey_id=survey_id, name=name, filename="synthetic-canopies.csv", raw_path=str(raw), analysis_path=str(analysis), source_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(), point_count=metadata["point_count"], bounds=metadata["bounds"], attributes=metadata["attributes"], coordinate_state="referenced", crs="EPSG:32749", units="m", source_units="m", vertical_reference="synthetic local elevation; not surveyed", acquisition_type="mobile", acquired_at=db.get(Survey, survey_id).acquired_at, device="synthetic software fixture", axis_convention="x=east,y=north,z=up", manifest={**metadata, "analysis_complete": True, "preview_method": "deterministic bounded stratified sample", "warning": "Synthetic crowns and stems; no scientific validation"}, is_demo=True, created_by="demo-seed")
+        scan = Scan(
+            id=scan_id,
+            site_id=site.id,
+            survey_id=survey_id,
+            name=name,
+            filename="synthetic-canopies.csv",
+            raw_path=str(raw),
+            analysis_path=str(analysis),
+            source_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(),
+            point_count=metadata["point_count"],
+            bounds=metadata["bounds"],
+            attributes=metadata["attributes"],
+            coordinate_state="referenced",
+            crs="EPSG:32749",
+            units="m",
+            source_units="m",
+            vertical_reference="synthetic local elevation; not surveyed",
+            acquisition_type="mobile",
+            acquired_at=db.get(Survey, survey_id).acquired_at,
+            device="synthetic software fixture",
+            axis_convention="x=east,y=north,z=up",
+            manifest={**metadata, "analysis_complete": True, "preview_method": "deterministic bounded stratified sample", "warning": "Synthetic crowns and stems; no scientific validation"},
+            is_demo=True,
+            created_by="demo-seed",
+        )
         db.add(scan)
         for tree_id, start, end, bounds in regions:
             db.add(TreeScanLink(scan_id=scan_id, tree_id=tree_id, kind="segment", bounds=[float(v) for v in bounds], point_indices=list(range(start, end)), segmentation_method="synthetic known membership", registration_version=0, status="approved", created_by="demo-seed", reviewed_by="demo-seed", review_reason="Synthetic membership for software verification"))

@@ -1,16 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import {
+  Box,
+  ZoomIn,
+  ZoomOut,
+  SquareDashedMousePointer,
+  ScanSearch,
+  MessageSquareText,
+  Ruler,
+  ArrowUpDown,
+  Scissors,
+  StickyNote,
+  MousePointerClick,
+  Upload,
+  RotateCcw,
+  Layers,
+  Info,
+  Sun,
+  Map as MapIcon,
+  ArrowDownToLine,
+  Columns2,
+} from "lucide-react";
 import { api, post, query } from "../api";
 import { adaptiveRegion, normalizedRegion, visibleRegion } from "../lidarView";
 import type { ScreenRegion } from "../lidarView";
 
 type TreeRef = { id: string; tag: string; longitude: number; latitude: number };
 type Props = {
-  scanId: string;
+  scanId?: string;
+  scans?: { id: string; name: string; survey_id?: string }[];
+  onScanChange?: (id: string) => void;
+  surveyId?: string;
   tree?: TreeRef;
+  trees?: TreeRef[];
+  selectedId?: string | null;
+  canEdit?: boolean;
+  fullPage?: boolean;
+  paneLabel?: string;
+  onImport?: () => void;
   onTreeSelect?: (id: string) => void;
   onNotice?: (message: string) => void;
+  notify?: (message: string) => void;
+  onRefresh?: () => void;
   syncGroup?: string;
 };
 type Scan = {
@@ -76,6 +108,7 @@ type Mode =
   | "vertical_difference"
   | "cross_section"
   | "note";
+type GroundStyle = "basemap" | "white";
 type SceneHandle = {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
@@ -83,7 +116,9 @@ type SceneHandle = {
   controls: OrbitControls;
   points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   overlays: THREE.Group;
-  reset: (view?: "top" | "side", bounds?: number[]) => void;
+  gridGroup: THREE.Group;
+  updateGrid: (size?: number, zOffset?: number, style?: GroundStyle) => void;
+  reset: (view?: "perspective" | "top" | "side", bounds?: number[]) => void;
 };
 type Live = {
   cloud: Cloud | null;
@@ -101,21 +136,274 @@ type Live = {
 };
 
 const styles = `
-.lidar-view{height:100%;min-height:520px;display:flex;flex-direction:column;background:#102b29;color:#e4efeb;border-radius:14px;overflow:hidden;position:relative;font-size:12px}
-.lidar-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #ffffff14;background:#183431}
-.lidar-bar label{display:flex;align-items:center;gap:6px;color:#b5cbc3}.lidar-view select,.lidar-view input,.lidar-view textarea{color:#e7f2ee;background:#23443f;border:1px solid #ffffff26;border-radius:6px;padding:6px;font:inherit;max-width:100%}.lidar-view input[type=checkbox]{accent-color:#9ddd83}.lidar-view input[type=range]{width:72px;padding:0}.lidar-view button{background:#264b43;border:1px solid #ffffff20;color:#e4efeb;padding:7px 10px;border-radius:6px;font:inherit;cursor:pointer}.lidar-view button:hover{background:#345f51}.lidar-view button:disabled{opacity:.4;cursor:default}.lidar-view button[aria-pressed=true],.lidar-view .lidar-primary{background:#bfe3a0;color:#17392e;border-color:#bfe3a0}.lidar-title{font-weight:700;color:white;margin-right:auto}.lidar-stage{position:relative;flex:1;min-height:340px}.lidar-canvas{position:absolute;inset:0}.lidar-canvas canvas{display:block;touch-action:none}.lidar-banner{position:absolute;top:14px;left:14px;right:14px;pointer-events:none;display:flex;flex-wrap:wrap;gap:6px}.lidar-chip{background:#123730d9;border:1px solid #86ae9838;backdrop-filter:blur(10px);border-radius:5px;padding:5px 8px;color:#d5e6dc}.lidar-demo{background:#7a5428e6;color:#fff0c7}.lidar-error{margin:10px 14px;background:#5c332f;padding:12px;border-radius:6px;color:#ffe3dd}.lidar-empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;gap:12px;background:#102b29dd;pointer-events:none}.lidar-status{position:absolute;bottom:14px;left:14px;right:14px;display:flex;flex-wrap:wrap;gap:6px;pointer-events:none}.lidar-footer{padding:10px 14px;background:#183431;border-top:1px solid #ffffff14;color:#b5cbc3;line-height:1.5}.lidar-inspector{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:12px 14px;background:#16322e;border-top:1px solid #ffffff14;max-height:290px;overflow:auto}.lidar-inspector h4{margin:0 0 9px;font-size:12px;color:#e6eee8}.lidar-inspector p{margin:5px 0}.lidar-inspector textarea{width:100%;box-sizing:border-box;min-height:45px}.lidar-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.lidar-annotation{padding:8px 0;border-bottom:1px solid #ffffff15}.lidar-annotation strong{color:#cde5b7}.lidar-annotation small{color:#92ada2}.lidar-candidates{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.lidar-mono{font-family:'Ubuntu Mono',ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere}.lidar-warning{color:#efc986}.lidar-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-@media(max-width:650px){.lidar-view{min-height:570px}.lidar-inspector{grid-template-columns:1fr;max-height:240px}.lidar-bar{gap:6px;padding:9px}.lidar-stage{min-height:300px}.lidar-title{width:100%}.lidar-bar label{font-size:12px}.lidar-footer{font-size:12px}}
-.lidar-selection{position:absolute;border:2px solid #c8e8a5;background:#c8e8a526;pointer-events:none;z-index:3}.lidar-selecting canvas{cursor:crosshair}.lidar-legend{background:#183431;padding:8px 14px;border-bottom:1px solid #ffffff14}.lidar-legend summary{cursor:pointer;color:#d5e6dc}.lidar-classes{display:flex;flex-wrap:wrap;gap:8px 14px;max-height:140px;overflow:auto;margin:10px 0}.lidar-classes label{display:flex;align-items:center;gap:5px}.lidar-swatch{width:11px;height:11px;border-radius:2px;display:inline-block;border:1px solid #ffffff40}.lidar-region-note{color:#c8e8a5}
-.lidar-view{overflow-y:auto}.lidar-view>:not(.lidar-stage){flex-shrink:0}.scan-viewers:has(>.lidar-view){height:auto;min-height:650px;align-items:stretch}.scan-viewers>.lidar-view{height:auto;min-height:650px}
+.lidar-view{height:100%;min-height:440px;display:flex;flex-direction:column;background:#f4f6f7;color:#252b31;border-radius:9px;overflow:hidden;position:relative;font-size:12px;font-family:"Ubuntu","Segoe UI",system-ui,sans-serif}
+.lidar-view.fullpage{border-radius:0}
+.lidar-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 12px;border-bottom:1px solid #dfe3e7;background:#ffffff;z-index:3}
+.lidar-bar.sub{background:#fafbfb;padding:7px 12px;border-bottom:1px solid #eceff2}
+.lidar-bar label{display:inline-flex;align-items:center;gap:5px;color:#525b64;font-size:11.5px;font-weight:600}
+.lidar-view select,.lidar-view input,.lidar-view textarea{color:#191919;background:#ffffff;border:1px solid #d5dbe0;border-radius:6px;padding:4px 8px;font:inherit;font-size:11.5px;max-width:100%}
+.lidar-view select:focus,.lidar-view input:focus,.lidar-view textarea:focus{outline:none;border-color:#1e5631;box-shadow:0 0 0 2.5px rgba(30,86,49,0.12)}
+.lidar-view input[type=checkbox]{accent-color:#1e5631;cursor:pointer}
+.lidar-view input[type=range]{width:68px;padding:0;accent-color:#1e5631;cursor:pointer}
+.lidar-view button{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;background:#ffffff;border:1px solid #d5dbe0;color:#252b31;padding:0 9px;border-radius:6px;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.lidar-view button.lidar-icon-btn{width:28px;padding:0}
+.lidar-view button:hover:not(:disabled){background:#f1f7f3;border-color:#1e5631;color:#1e5631}
+.lidar-view button:disabled{opacity:.45;cursor:not-allowed}
+.lidar-view button[aria-pressed=true]{background:#191919;color:#ffffff;border-color:#191919;font-weight:600}
+.lidar-view button[aria-pressed=true]:hover:not(:disabled){background:#2c3034;color:#ffffff;border-color:#2c3034}
+.lidar-view .lidar-primary{background:#1e5631;color:#ffffff;border-color:#1e5631;font-weight:600}
+.lidar-view .lidar-primary:hover:not(:disabled){background:#164225;color:#ffffff;border-color:#164225}
+.lidar-title{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:#191919;margin-right:auto;font-size:12px}
+.lidar-cam-group{display:inline-flex;align-items:center;gap:3px;padding:2px;border-radius:7px;background:#f4f6f7;border:1px solid #dfe3e7}
+.lidar-cam-group button{height:24px;width:24px;padding:0;border-radius:5px;border-color:transparent;background:transparent}
+.lidar-cam-group button:hover:not(:disabled){background:#ffffff;border-color:#d5dbe0}
+.lidar-cam-group button[aria-pressed=true]{background:#191919;color:#ffffff;border-color:#191919}
+.lidar-stage{position:relative;flex:1;min-height:340px;background:#f1f4f5}
+.lidar-canvas{position:absolute;inset:0}
+.lidar-canvas canvas{display:block;touch-action:none}
+.lidar-banner{position:absolute;top:14px;right:14px;left:14px;pointer-events:none;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;z-index:2}
+.lidar-chip{display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,0.96);border:1px solid #dfe3e7;backdrop-filter:blur(8px);border-radius:9px;padding:6px 10px;color:#191919;font-size:11px;font-weight:600;box-shadow:0 4px 14px rgba(25,25,25,0.08)}
+.lidar-chip.accent{color:#1e5631}
+.lidar-demo{background:#fef3c7;border-color:#f59e0b;color:#92400e}
+.lidar-error{margin:8px 12px;background:#fef2f2;border:1px solid #fecaca;padding:9px 12px;border-radius:9px;color:#991b1b;font-size:12px}
+.lidar-grid-guide{position:absolute;left:50%;bottom:52px;transform:translateX(-50%);width:min(430px,calc(100% - 28px));background:rgba(255,255,255,0.96);border:1px solid #dfe3e7;backdrop-filter:blur(8px);border-radius:9px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 8px 24px rgba(25,25,25,0.12);z-index:2}
+.lidar-grid-guide-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.lidar-grid-guide strong{color:#191919;font-size:12px;font-weight:700}
+.lidar-grid-guide p{margin:0;color:#525b64;font-size:11.5px;font-weight:500;line-height:1.45}
+.lidar-empty-overlay{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;pointer-events:none;z-index:2}
+.lidar-empty-card{background:rgba(255,255,255,0.96);border:1px solid #dfe3e7;backdrop-filter:blur(8px);border-radius:9px;padding:10px 14px;color:#252b31;font-size:12px;font-weight:500;line-height:1.5;max-width:360px;box-shadow:0 6px 20px rgba(25,25,25,0.1)}
+.lidar-status{position:absolute;bottom:14px;left:14px;right:14px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;pointer-events:none;z-index:2}
+.lidar-footer{padding:9px 12px;background:#ffffff;border-top:1px solid #dfe3e7;color:#5c6670;font-size:11.5px;line-height:1.45}
+.lidar-inspector{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:10px 12px;background:#fafbfb;border-top:1px solid #dfe3e7;max-height:260px;overflow:auto}
+.lidar-inspector h4{margin:0 0 8px;font-size:12px;font-weight:700;color:#191919}
+.lidar-inspector p{margin:5px 0;color:#374151}
+.lidar-inspector textarea{width:100%;box-sizing:border-box;min-height:46px;margin-top:6px}
+.lidar-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.lidar-annotation{padding:8px 0;border-bottom:1px solid #eceff2}
+.lidar-annotation strong{color:#1e5631}
+.lidar-annotation small{color:#68717a}
+.lidar-candidates{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.lidar-mono{font-family:'Ubuntu Mono',ui-monospace,monospace;font-size:11.5px;overflow-wrap:anywhere}
+.lidar-warning{color:#b45309;font-weight:600}
+.lidar-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:650px){.lidar-inspector{grid-template-columns:1fr;max-height:230px}.lidar-bar{gap:5px;padding:8px 10px}.lidar-stage{min-height:300px}.lidar-title{width:100%}}
+.lidar-selection{position:absolute;border:2px solid #1e5631;background:rgba(30,86,49,0.14);pointer-events:none;z-index:3}
+.lidar-selecting canvas{cursor:crosshair}
+.lidar-legend{background:#fafbfb;padding:9px 12px;border-bottom:1px solid #eceff2}
+.lidar-legend summary{cursor:pointer;color:#191919;font-weight:600}
+.lidar-classes{display:flex;flex-wrap:wrap;gap:8px 14px;max-height:140px;overflow:auto;margin:10px 0}
+.lidar-classes label{display:flex;align-items:center;gap:5px;color:#252b31}
+.lidar-swatch{width:10px;height:10px;border-radius:2px;display:inline-block;border:1px solid #191919}
+.lidar-region-note{color:#1e5631;font-size:11.5px;background:#f4f8f5;border-top:1px solid #eceff2}
 `;
 
+function createBasemapGroundTexture(sizeMeters: number): THREE.CanvasTexture {
+  const px = 1024;
+  const canvas = document.createElement("canvas");
+  canvas.width = px;
+  canvas.height = px;
+  const ctx = canvas.getContext("2d")!;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, px, px);
+
+  const majorCells = 12;
+  const minorPerMajor = 5;
+  const totalMinor = majorCells * minorPerMajor;
+  const minorStep = px / totalMinor;
+  const majorStep = px / majorCells;
+
+  for (let r = 0; r < majorCells; r++) {
+    for (let c = 0; c < majorCells; c++) {
+      if ((r + c) % 2 === 1) {
+        ctx.fillStyle = "#f8fafb";
+        ctx.fillRect(c * majorStep, r * majorStep, majorStep, majorStep);
+      }
+    }
+  }
+
+  ctx.strokeStyle = "#e8edf0";
+  ctx.lineWidth = 1;
+  for (let i = 1; i < totalMinor; i++) {
+    if (i % minorPerMajor === 0) continue;
+    const pos = Math.round(i * minorStep) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, px);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(px, pos);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = "rgba(30, 86, 49, 0.11)";
+  ctx.lineWidth = 1.5;
+  [0.18, 0.28, 0.38, 0.46].forEach((ratio) => {
+    ctx.beginPath();
+    ctx.ellipse(
+      px * 0.5,
+      px * 0.5,
+      px * ratio,
+      px * ratio * 0.86,
+      -0.25,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+  });
+
+  ctx.strokeStyle = "#cbd5dc";
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < majorCells; i++) {
+    const pos = Math.round(i * majorStep) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, px);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, pos);
+    ctx.lineTo(px, pos);
+    ctx.stroke();
+  }
+
+  const mid = px / 2;
+  ctx.strokeStyle = "rgba(30, 86, 49, 0.45)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(mid, 0);
+  ctx.lineTo(mid, px);
+  ctx.moveTo(0, mid);
+  ctx.lineTo(px, mid);
+  ctx.stroke();
+
+  ctx.fillStyle = "#64748b";
+  ctx.font = '600 16px "Ubuntu", "Segoe UI", sans-serif';
+  const metersPerMajor = Math.round(sizeMeters / majorCells);
+  for (let i = 1; i < majorCells; i++) {
+    if (i === majorCells / 2) continue;
+    const offsetM = (i - majorCells / 2) * metersPerMajor;
+    const pos = i * majorStep;
+    ctx.fillText(`${offsetM}m`, pos + 5, mid - 6);
+  }
+
+  ctx.fillStyle = "#191919";
+  ctx.beginPath();
+  ctx.arc(mid, 46, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#86efac";
+  ctx.font = '700 18px "Ubuntu", "Segoe UI", sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("U", mid, 47);
+
+  ctx.strokeStyle = "#1e5631";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, px - 6, px - 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildLightGrid(
+  size = 120,
+  zOffset = 0,
+  groundStyle: GroundStyle = "basemap"
+) {
+  const group = new THREE.Group();
+  group.position.z = zOffset;
+  const half = size / 2;
+
+  if (groundStyle === "basemap") {
+    const tex = createBasemapGroundTexture(size);
+    const planeGeo = new THREE.PlaneGeometry(size, size);
+    const planeMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      side: THREE.DoubleSide,
+    });
+    const plane = new THREE.Mesh(planeGeo, planeMat);
+    plane.position.z = -0.01;
+    group.add(plane);
+  } else {
+    const majorStep = size <= 40 ? 5 : size <= 160 ? 10 : 25;
+    const minorStep = majorStep / 5;
+
+    const minorGrid = new THREE.GridHelper(
+      size,
+      Math.max(10, Math.round(size / minorStep)),
+      0xe5e7eb,
+      0xf1f3f5
+    );
+    minorGrid.rotation.x = Math.PI / 2;
+    group.add(minorGrid);
+
+    const majorGrid = new THREE.GridHelper(
+      size,
+      Math.max(4, Math.round(size / majorStep)),
+      0x9ca3af,
+      0xd1d5db
+    );
+    majorGrid.rotation.x = Math.PI / 2;
+    majorGrid.position.z = 0.005;
+    group.add(majorGrid);
+
+    const borderPts = [
+      new THREE.Vector3(-half, -half, 0.01),
+      new THREE.Vector3(half, -half, 0.01),
+      new THREE.Vector3(half, half, 0.01),
+      new THREE.Vector3(-half, half, 0.01),
+      new THREE.Vector3(-half, -half, 0.01),
+    ];
+    group.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(borderPts),
+        new THREE.LineBasicMaterial({ color: 0x1e5631 })
+      )
+    );
+  }
+
+  const axisLen = Math.min(12, size * 0.14);
+  const makeAxis = (to: THREE.Vector3, hex: number) =>
+    new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0.03),
+        to,
+      ]),
+      new THREE.LineBasicMaterial({ color: hex })
+    );
+  group.add(makeAxis(new THREE.Vector3(axisLen, 0, 0.03), 0xdc2626));
+  group.add(makeAxis(new THREE.Vector3(0, axisLen, 0.03), 0x16a34a));
+  group.add(makeAxis(new THREE.Vector3(0, 0, axisLen * 0.85), 0x2563eb));
+
+  return group;
+}
+
 export default function PointCloudView({
-  scanId,
-  tree,
+  scanId: scanIdProp = "",
+  scans,
+  onScanChange,
+  tree: treeProp,
+  trees,
+  selectedId,
+  canEdit: canEditProp,
+  fullPage = false,
+  paneLabel,
+  onImport,
   onTreeSelect,
   onNotice,
+  notify,
   syncGroup,
 }: Props) {
+  const scanId = scanIdProp || scans?.[0]?.id || "";
+  const tree =
+    treeProp ||
+    (selectedId && trees ? trees.find((t) => t.id === selectedId) : undefined);
+  const emitNotice = onNotice || notify;
+
   const container = useRef<HTMLDivElement>(null);
   const scene = useRef<SceneHandle | null>(null);
   const live = useRef<Live>({
@@ -134,7 +422,7 @@ export default function PointCloudView({
   const [webglError, setWebglError] = useState("");
   const [color, setColor] = useState("rgb");
   const [budget, setBudget] = useState(100000);
-  const [size, setSize] = useState(2);
+  const [size, setSize] = useState(2.5);
   const [mode, setMode] = useState<Mode>("inspect");
   const [picks, setPicks] = useState<Pick[]>([]);
   const [note, setNote] = useState("");
@@ -158,8 +446,16 @@ export default function PointCloudView({
   const [dragRegion, setDragRegion] = useState<ScreenRegion | null>(null);
   const [classes, setClasses] = useState<number[] | null>(null);
   const [legend, setLegend] = useState<ClassLegend[]>([]);
-  const canEdit = ["admin", "researcher", "surveyor"].includes(role);
+  const [cameraPreset, setCameraPreset] = useState<
+    "perspective" | "top" | "side"
+  >("perspective");
+  const [groundStyle, setGroundStyle] = useState<GroundStyle>("basemap");
+
+  const hasScan = Boolean(scanId);
+  const canEdit =
+    canEditProp ?? ["admin", "researcher", "surveyor"].includes(role);
   const canReview = ["admin", "researcher"].includes(role);
+
   const treeBounds =
     focus && treePoint && scan
       ? [
@@ -184,10 +480,16 @@ export default function PointCloudView({
     setCameraBounds(null);
     setSelecting(false);
     setDragRegion(null);
-    if (scan) scene.current?.reset(undefined, scan.bounds);
+    setCameraPreset("perspective");
+    scene.current?.reset("perspective", scan?.bounds);
   };
 
   const refreshEvidence = useCallback(async () => {
+    if (!scanId) {
+      setAnnotations([]);
+      setLinks([]);
+      return;
+    }
     const [saved, connected] = await Promise.all([
       api<Annotation[]>(`/scans/${scanId}/annotations`),
       api<Link[]>(`/scans/${scanId}/links`),
@@ -214,6 +516,15 @@ export default function PointCloudView({
     setLegend([]);
     setSelecting(false);
     setColor("rgb");
+    setCameraPreset("perspective");
+
+    if (!scanId) {
+      setLoading(false);
+      scene.current?.updateGrid(120, 0, groundStyle);
+      scene.current?.reset("perspective");
+      return;
+    }
+
     Promise.all([
       api<Scan>(`/scans/${scanId}`),
       api<{ role: string }>("/auth/me"),
@@ -236,9 +547,22 @@ export default function PointCloudView({
   }, [scanId, refreshEvidence]);
 
   useEffect(() => {
+    if (!scene.current) return;
+    if (cloud) {
+      const spanX = Math.abs(cloud.bounds[3] - cloud.bounds[0]);
+      const spanY = Math.abs(cloud.bounds[4] - cloud.bounds[1]);
+      const gridSpan = Math.max(40, Math.ceil(Math.max(spanX, spanY) * 1.45));
+      const baseZ = cloud.bounds[2] - cloud.origin[2];
+      scene.current.updateGrid(gridSpan, baseZ, groundStyle);
+    } else {
+      scene.current.updateGrid(120, 0, groundStyle);
+    }
+  }, [groundStyle]);
+
+  useEffect(() => {
     let cancelled = false;
     setTreePoint(null);
-    if (tree && scan)
+    if (scanId && tree && scan)
       api<{ available: boolean; x: number; y: number; z: number }>(
         `/scans/${scanId}/tree-position?${query({ tree_id: tree.id })}`
       )
@@ -254,7 +578,7 @@ export default function PointCloudView({
   }, [scanId, tree?.id, scan?.registration_version, scan?.id]);
 
   useEffect(() => {
-    if (!scan || scan.id !== scanId) return;
+    if (!scanId || !scan || scan.id !== scanId) return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -263,7 +587,6 @@ export default function PointCloudView({
       let combined: Cloud | null = null;
       try {
         do {
-          // query() intentionally omits empty values; classes= explicitly means no classes.
           const classQuery =
             classesKey === null
               ? ""
@@ -380,7 +703,7 @@ export default function PointCloudView({
       setDragRegion(null);
       if (!next) {
         setError(
-          "This selection does not intersect the scan. Try Top view or Overview."
+          "Area pilihan tidak berpotongan dengan pemindaian. Coba tampilan Atas atau Perspektif."
         );
         return;
       }
@@ -406,14 +729,16 @@ export default function PointCloudView({
           link.point_indices?.includes(pick.index)
       );
       if (segment && mode === "inspect") onTreeSelect?.(segment.tree_id);
-      api<{ candidates: Candidate[] }>(
-        `/scans/${scanId}/candidates?${query({
-          x: pick.xyz[0],
-          y: pick.xyz[1],
-        })}`
-      )
-        .then((result) => setCandidates(result.candidates))
-        .catch(() => setCandidates([]));
+      if (scanId) {
+        api<{ candidates: Candidate[] }>(
+          `/scans/${scanId}/candidates?${query({
+            x: pick.xyz[0],
+            y: pick.xyz[1],
+          })}`
+        )
+          .then((result) => setCandidates(result.candidates))
+          .catch(() => setCandidates([]));
+      }
     },
   };
 
@@ -425,42 +750,96 @@ export default function PointCloudView({
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     } catch {
       setWebglError(
-        "3D rendering is unavailable on this device. The map, tree records and scan downloads remain available."
+        "Tampilan 3D WebGL tidak tersedia pada perangkat ini. Peta 2D, data pohon, dan unduhan pemindaian tetap dapat digunakan."
       );
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x102b29);
+    renderer.setClearColor(0xf2f5f6);
     renderer.domElement.setAttribute(
       "aria-label",
-      "Interactive LiDAR point cloud. Drag to orbit, right drag to pan, scroll to zoom. Select a measurement tool and click source points."
+      "Ruang kerja 3D perspective grid dan point cloud LiDAR. Seret untuk memutar, klik kanan untuk menggeser, gulir untuk memperbesar."
     );
     renderer.domElement.setAttribute("tabindex", "0");
     host.appendChild(renderer.domElement);
+
     const world = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, 1, 0.03, 100000);
+    world.fog = new THREE.FogExp2(0xf2f5f6, 0.0014);
+
+    const camera = new THREE.PerspectiveCamera(48, 1, 0.03, 100000);
     camera.up.set(0, 0, 1);
-    camera.position.set(40, -55, 45);
+    camera.position.set(44, -62, 36);
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
+    controls.target.set(0, 0, 2);
+
     const material = new THREE.PointsMaterial({
       vertexColors: true,
-      size: 2,
+      size: 2.5,
       sizeAttenuation: false,
     });
     const points = new THREE.Points(new THREE.BufferGeometry(), material);
     world.add(points);
+
     const overlays = new THREE.Group();
     world.add(overlays);
-    const grid = new THREE.GridHelper(200, 20, 0x315b50, 0x24493f);
-    grid.rotation.x = Math.PI / 2;
-    grid.position.z = -15;
-    world.add(grid);
-    const reset = (view?: "top" | "side", bounds?: number[]) => {
+
+    let gridGroup = buildLightGrid(120, 0, groundStyle);
+    world.add(gridGroup);
+
+    const updateGrid = (
+      gridSize = 120,
+      zOffset = 0,
+      style: GroundStyle = "basemap"
+    ) => {
+      world.remove(gridGroup);
+      gridGroup.traverse((obj) => {
+        const item = obj as THREE.Mesh;
+        item.geometry?.dispose();
+        if (Array.isArray(item.material)) {
+          item.material.forEach((m) => {
+            (m as THREE.MeshBasicMaterial).map?.dispose();
+            m.dispose();
+          });
+        } else if (item.material) {
+          (item.material as THREE.MeshBasicMaterial).map?.dispose();
+          item.material.dispose();
+        }
+      });
+      const bgHex = style === "white" ? 0xffffff : 0xf2f5f6;
+      renderer.setClearColor(bgHex);
+      world.fog = new THREE.FogExp2(bgHex, 0.0014);
+      gridGroup = buildLightGrid(gridSize, zOffset, style);
+      world.add(gridGroup);
+      if (scene.current) scene.current.gridGroup = gridGroup;
+    };
+
+    const reset = (
+      view: "perspective" | "top" | "side" = "perspective",
+      bounds?: number[]
+    ) => {
       const current = live.current.cloud;
       const frameBounds = bounds || live.current.bounds;
-      if (!current || !frameBounds) return;
+
+      if (!current || !frameBounds) {
+        const defaultDist = 52;
+        controls.target.set(0, 0, 2);
+        if (view === "top") {
+          camera.position.set(0.001, -0.001, defaultDist * 1.35);
+        } else if (view === "side") {
+          camera.position.set(0, -defaultDist * 1.25, 10);
+        } else {
+          camera.position.set(44, -62, 36);
+        }
+        camera.near = 0.1;
+        camera.far = 5000;
+        camera.updateProjectionMatrix();
+        controls.update();
+        return;
+      }
+
       const box = new THREE.Box3(
         new THREE.Vector3(
           ...(frameBounds.slice(0, 3).map((v, i) => v - current.origin[i]) as [
@@ -497,13 +876,14 @@ export default function PointCloudView({
         camera.position
           .copy(center)
           .add(
-            new THREE.Vector3(distance * 0.6, -distance * 0.8, distance * 0.65)
+            new THREE.Vector3(distance * 0.62, -distance * 0.82, distance * 0.6)
           );
       camera.near = Math.max(0.01, distance / 10000);
       camera.far = Math.max(10000, distance * 20);
       camera.updateProjectionMatrix();
       controls.update();
     };
+
     scene.current = {
       scene: world,
       renderer,
@@ -511,8 +891,11 @@ export default function PointCloudView({
       controls,
       points,
       overlays,
+      gridGroup,
+      updateGrid,
       reset,
     };
+
     const resize = new ResizeObserver(() => {
       const width = host.clientWidth,
         height = host.clientHeight;
@@ -524,6 +907,7 @@ export default function PointCloudView({
       }
     });
     resize.observe(host);
+
     let down = { x: 0, y: 0 };
     let selectionStart: { x: number; y: number } | null = null;
     const pointerDown = (event: PointerEvent) => {
@@ -615,7 +999,10 @@ export default function PointCloudView({
         live.current.onOverview?.();
         event.preventDefault();
       }
-      if (event.key.toLowerCase() === "t") reset("top");
+      if (event.key.toLowerCase() === "t") {
+        setCameraPreset("top");
+        reset("top");
+      }
       if (event.key === "Escape") cancelSelection();
     };
     renderer.domElement.addEventListener("pointerdown", pointerDown, true);
@@ -628,7 +1015,7 @@ export default function PointCloudView({
     const contextLost = (event: Event) => {
       event.preventDefault();
       setWebglError(
-        "The graphics context was lost. Reload this view or lower the point budget."
+        "Konteks grafis 3D terputus. Muat ulang tampilan atau turunkan anggaran titik."
       );
     };
     renderer.domElement.addEventListener("webglcontextlost", contextLost);
@@ -665,8 +1052,14 @@ export default function PointCloudView({
 
   const lastFrame = useRef("");
   useEffect(() => {
-    if (!cloud || !scene.current) return;
+    if (!scene.current) return;
     const view = scene.current;
+    if (!cloud) {
+      view.points.geometry.dispose();
+      view.points.geometry = new THREE.BufferGeometry();
+      lastFrame.current = "";
+      return;
+    }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute(
       "position",
@@ -679,13 +1072,19 @@ export default function PointCloudView({
     geometry.computeBoundingSphere();
     view.points.geometry.dispose();
     view.points.geometry = geometry;
-    // Adaptive refinements must not move the camera or start a reset/reload loop.
+
     const frameKey = `${scanId}|${manualKey}|${cloud.registration_version}`;
     if (lastFrame.current !== frameKey) {
-      view.reset();
+      const spanX = Math.abs(cloud.bounds[3] - cloud.bounds[0]);
+      const spanY = Math.abs(cloud.bounds[4] - cloud.bounds[1]);
+      const gridSpan = Math.max(40, Math.ceil(Math.max(spanX, spanY) * 1.45));
+      const baseZ = cloud.bounds[2] - cloud.origin[2];
+      view.updateGrid(gridSpan, baseZ, groundStyle);
+      view.reset("perspective");
+      setCameraPreset("perspective");
       lastFrame.current = frameKey;
     }
-  }, [cloud, scanId, manualKey]);
+  }, [cloud, scanId, manualKey, groundStyle]);
 
   useEffect(() => {
     if (scene.current) scene.current.controls.enabled = !selecting;
@@ -704,13 +1103,15 @@ export default function PointCloudView({
 
   useEffect(() => {
     const view = scene.current;
-    if (!view || !cloud) return;
+    if (!view) return;
     while (view.overlays.children.length) {
       const obj = view.overlays.children[0] as THREE.Mesh;
       obj.geometry?.dispose();
       if (!Array.isArray(obj.material)) obj.material?.dispose();
       view.overlays.remove(obj);
     }
+    if (!cloud) return;
+
     const coords = picks.map(
       (p) =>
         new THREE.Vector3(
@@ -724,15 +1125,15 @@ export default function PointCloudView({
     if (coords.length > 1) {
       const line = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(coords),
-        new THREE.LineBasicMaterial({ color: 0xffd68a, depthTest: false })
+        new THREE.LineBasicMaterial({ color: 0xd97706, depthTest: false })
       );
       line.renderOrder = 2;
       view.overlays.add(line);
     }
     for (const point of coords) {
       const marker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.13, 10, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffdb8e, depthTest: false })
+        new THREE.SphereGeometry(0.14, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xd97706, depthTest: false })
       );
       marker.position.copy(point);
       marker.renderOrder = 3;
@@ -762,27 +1163,18 @@ export default function PointCloudView({
           b[5] - cloud.origin[2]
         )
       );
-      const helper = new THREE.Box3Helper(box, 0xc8e8a5);
+      const helper = new THREE.Box3Helper(box, 0x1e5631);
       view.overlays.add(helper);
     }
-  }, [
-    picks,
-    cloud?.origin.join(","),
-    treePoint,
-    tree?.id,
-    focus,
-    radius,
-    links,
-  ]);
+  }, [picks, cloud, treePoint, tree?.id, focus, radius, links]);
 
   useEffect(() => {
-    if (!syncGroup || !scene.current || !cloud) return;
+    if (!syncGroup || !scene.current || !cloud || !scanId) return;
     const view = scene.current,
       sender = `${scanId}-${Math.random()}`;
     let incoming = false;
     const publish = () => {
       if (incoming) return;
-      // Absolute metric camera/target positions preserve map/scan frame offsets.
       window.dispatchEvent(
         new CustomEvent("primestep-lidar-camera", {
           detail: {
@@ -824,10 +1216,10 @@ export default function PointCloudView({
       view.controls.removeEventListener("end", publish);
       window.removeEventListener("primestep-lidar-camera", receive);
     };
-  }, [syncGroup, scanId, cloud?.crs, cloud?.origin.join(",")]);
+  }, [syncGroup, scanId, cloud]);
 
   const saveAnnotation = async () => {
-    if (!cloud || mode === "inspect") return;
+    if (!scanId || !cloud || mode === "inspect") return;
     setSaving(true);
     setError("");
     try {
@@ -841,8 +1233,8 @@ export default function PointCloudView({
       await refreshEvidence();
       setPicks([]);
       setNote("");
-      onNotice?.(
-        "3D annotation saved with source points and registration version."
+      emitNotice?.(
+        "Anotasi 3D tersimpan beserta titik sumber dan versi registrasi."
       );
     } catch (e: any) {
       setError(e.message);
@@ -852,7 +1244,7 @@ export default function PointCloudView({
   };
 
   const saveRegion = async () => {
-    if (!tree || !requestedBounds || !cloud) return;
+    if (!scanId || !tree || !requestedBounds || !cloud) return;
     setSaving(true);
     setError("");
     try {
@@ -863,8 +1255,8 @@ export default function PointCloudView({
         registration_version: cloud.registration_version,
       });
       await refreshEvidence();
-      onNotice?.(
-        `Region linked to ${tree.tag}. Neighboring vegetation may be included.`
+      emitNotice?.(
+        `Wilayah ditautkan ke ${tree.tag}. Vegetasi di sekitarnya mungkin ikut tercakup.`
       );
     } catch (e: any) {
       setError(e.message);
@@ -888,191 +1280,314 @@ export default function PointCloudView({
       : null;
 
   return (
-    <section className="lidar-view" aria-label="LiDAR inspection workspace">
+    <section
+      className={`lidar-view ${fullPage ? "fullpage" : ""}`}
+      aria-label="Ruang inspeksi 3D grid dan point cloud LiDAR"
+    >
       <style>{styles}</style>
+
+      {/* Bar Navigasi Kamera & Latar 3D */}
       <div className="lidar-bar">
-        <span className="lidar-title">3D · {scan?.name || "Loading scan"}</span>
-        <button onClick={overview} title="Return to the complete scan (Home)">
-          Overview
-        </button>
-        <button
-          onClick={() => scene.current?.reset("top")}
-          title="Top view (T)"
-        >
-          Top
-        </button>
-        <button onClick={() => scene.current?.reset("side")}>Side</button>
-        <button
-          aria-label="Zoom in"
-          onClick={() => {
-            const view = scene.current;
-            if (view) {
-              view.camera.position
-                .sub(view.controls.target)
-                .multiplyScalar(0.7)
-                .add(view.controls.target);
-              view.controls.update();
-            }
-          }}
-        >
-          Zoom +
-        </button>
-        <button
-          aria-label="Zoom out"
-          onClick={() => {
-            const view = scene.current;
-            if (view) {
-              view.camera.position
-                .sub(view.controls.target)
-                .multiplyScalar(1 / 0.7)
-                .add(view.controls.target);
-              view.controls.update();
-            }
-          }}
-        >
-          Zoom −
-        </button>
-        <button
-          aria-pressed={selecting}
-          disabled={!cloud}
-          onClick={() => {
-            setSelecting((v) => !v);
-            setDragRegion(null);
-            container.current?.querySelector("canvas")?.focus();
-          }}
-        >
-          {selecting ? "Cancel selection" : "Select area"}
-        </button>
-        <button
-          disabled={!cloud}
-          title="Inspect the visible area without drawing a rectangle"
-          onClick={() =>
-            live.current.onRegion?.({ left: 0, top: 0, right: 1, bottom: 1 })
-          }
-        >
-          Inspect view
-        </button>
-        <button
-          onClick={() => setInspector((v) => !v)}
-          aria-expanded={inspector}
-        >
-          Annotations{" "}
-          {selectedAnnotations.length > 0
-            ? `(${selectedAnnotations.length})`
-            : ""}
-        </button>
-      </div>
-      <div className="lidar-bar">
-        <label>
-          Color{" "}
+        <span className="lidar-title">
+          <Box size={15} style={{ color: "#1e5631" }} />
+          <span>
+            {paneLabel ||
+              `3D · ${
+                scan?.name ||
+                (hasScan ? "Memuat pemindaian…" : "Ruang Basemap 3D")
+              }`}
+          </span>
+        </span>
+
+        {scans && scans.length > 0 && onScanChange && (
           <select
-            aria-label="Point color"
-            value={color}
-            onChange={(e) => setColor(e.target.value)}
+            aria-label="Pilih pemindaian LiDAR"
+            value={scanId}
+            onChange={(e) => onScanChange(e.target.value)}
+            style={{ maxWidth: 170 }}
           >
-            <option value="rgb">
-              {scan?.attributes.includes("red")
-                ? "True color"
-                : "Elevation (no RGB)"}
-            </option>
-            <option value="elevation">Elevation</option>
-            {["classification", "height_above_ground", "intensity"]
-              .filter((a) => scan?.attributes.includes(a))
-              .map((a) => (
-                <option key={a} value={a}>
-                  {a.replaceAll("_", " ")}
-                </option>
-              ))}
-            <option value="segment">Reviewed segments</option>
+            {scans.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
           </select>
-        </label>
-        <label>
-          Budget{" "}
-          <select
-            aria-label="Point budget"
-            value={budget}
-            onChange={(e) => setBudget(Number(e.target.value))}
-          >
-            <option value={20000}>20k</option>
-            <option value={50000}>50k</option>
-            <option value={100000}>100k</option>
-            <option value={250000}>250k</option>
-          </select>
-        </label>
-        <label>
-          Size{" "}
-          <input
-            aria-label="Point size"
-            type="range"
-            min="1"
-            max="5"
-            step=".5"
-            value={size}
-            onChange={(e) => setSize(Number(e.target.value))}
-          />
-        </label>
-        <label title="Load a denser sample for the visible area after the camera settles">
-          <input
-            type="checkbox"
-            checked={adaptive}
-            onChange={(e) => setAdaptive(e.target.checked)}
-          />{" "}
-          Adaptive detail
-        </label>
-        {tree && (
-          <label
-            title={
-              treePoint
-                ? "Crop around the selected tree"
-                : "Map alignment is unavailable for this scan"
-            }
-          >
-            <input
-              type="checkbox"
-              checked={focus}
-              disabled={!treePoint}
-              onChange={(e) => {
-                setFocus(e.target.checked);
-                setCameraBounds(null);
-                setRegionBounds(null);
-              }}
-            />{" "}
-            Focus {tree.tag}
-          </label>
         )}
-        {focus && (
-          <label>
-            Radius{" "}
-            <select
-              aria-label="Tree clipping radius"
-              value={radius}
-              onChange={(e) => setRadius(Number(e.target.value))}
+
+        <button
+          type="button"
+          aria-pressed={groundStyle === "basemap"}
+          onClick={() =>
+            setGroundStyle((v) => (v === "basemap" ? "white" : "basemap"))
+          }
+          title="Ganti latar antara Basemap 3D dan Putih Polos"
+        >
+          {groundStyle === "basemap" ? (
+            <>
+              <MapIcon size={13} />
+              <span>Basemap 3D</span>
+            </>
+          ) : (
+            <>
+              <Sun size={13} />
+              <span>Putih Polos</span>
+            </>
+          )}
+        </button>
+
+        {/* Kelompok Ikon Sudut Pandang Compact: Perspektif, Atas, Samping, Zoom */}
+        <div
+          className="lidar-cam-group"
+          role="group"
+          aria-label="Sudut pandang kamera 3D"
+        >
+          <button
+            type="button"
+            className="lidar-icon-btn"
+            aria-pressed={cameraPreset === "perspective"}
+            aria-label="Perspektif 3D"
+            title="Perspektif 3D (Home)"
+            onClick={overview}
+          >
+            <Box size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="lidar-icon-btn"
+            aria-pressed={cameraPreset === "top"}
+            aria-label="Tampilan Atas"
+            title="Tampilan Atas (T)"
+            onClick={() => {
+              setCameraPreset("top");
+              scene.current?.reset("top");
+            }}
+          >
+            <ArrowDownToLine size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="lidar-icon-btn"
+            aria-pressed={cameraPreset === "side"}
+            aria-label="Tampilan Samping"
+            title="Tampilan Samping"
+            onClick={() => {
+              setCameraPreset("side");
+              scene.current?.reset("side");
+            }}
+          >
+            <Columns2 size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="lidar-icon-btn"
+            aria-label="Perbesar tampilan"
+            title="Perbesar (+)"
+            onClick={() => {
+              const view = scene.current;
+              if (view) {
+                view.camera.position
+                  .sub(view.controls.target)
+                  .multiplyScalar(0.7)
+                  .add(view.controls.target);
+                view.controls.update();
+              }
+            }}
+          >
+            <ZoomIn size={14} />
+          </button>
+
+          <button
+            type="button"
+            className="lidar-icon-btn"
+            aria-label="Perkecil tampilan"
+            title="Perkecil (−)"
+            onClick={() => {
+              const view = scene.current;
+              if (view) {
+                view.camera.position
+                  .sub(view.controls.target)
+                  .multiplyScalar(1 / 0.7)
+                  .add(view.controls.target);
+                view.controls.update();
+              }
+            }}
+          >
+            <ZoomOut size={14} />
+          </button>
+        </div>
+
+        {hasScan && (
+          <>
+            <button
+              type="button"
+              aria-pressed={selecting}
+              disabled={!cloud}
+              onClick={() => {
+                setSelecting((v) => !v);
+                setDragRegion(null);
+                container.current?.querySelector("canvas")?.focus();
+              }}
             >
-              <option value={3}>3 m</option>
-              <option value={5}>5 m</option>
-              <option value={10}>10 m</option>
+              <SquareDashedMousePointer size={13} />
+              <span>{selecting ? "Batal pilih" : "Pilih area"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!cloud}
+              title="Periksa area yang terlihat tanpa menggambar kotak"
+              onClick={() =>
+                live.current.onRegion?.({
+                  left: 0,
+                  top: 0,
+                  right: 1,
+                  bottom: 1,
+                })
+              }
+            >
+              <ScanSearch size={13} />
+              <span>Inspeksi</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setInspector((v) => !v)}
+              aria-expanded={inspector}
+            >
+              <MessageSquareText size={13} />
+              <span>
+                Anotasi{" "}
+                {selectedAnnotations.length > 0
+                  ? `(${selectedAnnotations.length})`
+                  : ""}
+              </span>
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Bar Pengaturan Visual Point Cloud */}
+      {hasScan && (
+        <div className="lidar-bar sub">
+          <label>
+            Warna{" "}
+            <select
+              aria-label="Mode warna titik"
+              value={color}
+              onChange={(e) => setColor(e.target.value)}
+            >
+              <option value="rgb">
+                {scan?.attributes.includes("red")
+                  ? "Warna asli (RGB)"
+                  : "Elevasi (tanpa RGB)"}
+              </option>
+              <option value="elevation">Elevasi</option>
+              {["classification", "height_above_ground", "intensity"]
+                .filter((a) => scan?.attributes.includes(a))
+                .map((a) => (
+                  <option key={a} value={a}>
+                    {a.replaceAll("_", " ")}
+                  </option>
+                ))}
+              <option value="segment">Segmen terverifikasi</option>
             </select>
           </label>
-        )}
-      </div>
+          <label>
+            Anggaran{" "}
+            <select
+              aria-label="Anggaran titik"
+              value={budget}
+              onChange={(e) => setBudget(Number(e.target.value))}
+            >
+              <option value={20000}>20k</option>
+              <option value={50000}>50k</option>
+              <option value={100000}>100k</option>
+              <option value={250000}>250k</option>
+            </select>
+          </label>
+          <label>
+            Ukuran{" "}
+            <input
+              aria-label="Ukuran titik"
+              type="range"
+              min="1"
+              max="5"
+              step=".5"
+              value={size}
+              onChange={(e) => setSize(Number(e.target.value))}
+            />
+          </label>
+          <label title="Muat sampel lebih padat untuk area terlihat setelah kamera berhenti">
+            <input
+              type="checkbox"
+              checked={adaptive}
+              onChange={(e) => setAdaptive(e.target.checked)}
+            />{" "}
+            Detail adaptif
+          </label>
+          {tree && (
+            <label
+              title={
+                treePoint
+                  ? "Potong area di sekitar pohon terpilih"
+                  : "Penyelarasan peta belum tersedia untuk scan ini"
+              }
+            >
+              <input
+                type="checkbox"
+                checked={focus}
+                disabled={!treePoint}
+                onChange={(e) => {
+                  setFocus(e.target.checked);
+                  setCameraBounds(null);
+                  setRegionBounds(null);
+                }}
+              />{" "}
+              Fokus {tree.tag}
+            </label>
+          )}
+          {focus && (
+            <label>
+              Radius{" "}
+              <select
+                aria-label="Radius pemotongan pohon"
+                value={radius}
+                onChange={(e) => setRadius(Number(e.target.value))}
+              >
+                <option value={3}>3 m</option>
+                <option value={5}>5 m</option>
+                <option value={10}>10 m</option>
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
       {scan?.attributes.includes("classification") && (
         <details className="lidar-legend">
           <summary>
-            Classes & legend ·{" "}
-            {classes === null
-              ? "All classes"
-              : `${classes.length} classes enabled`}
-            {color === "classification" ? " · fixed class colors" : ""}
+            Klasifikasi & legenda ·{" "}
+            {classes === null ? "Semua kelas" : `${classes.length} kelas aktif`}
+            {color === "classification" ? " · warna kelas tetap" : ""}
           </summary>
           <div className="lidar-actions">
-            <button onClick={() => setClasses(null)}>All classes</button>
-            <button onClick={() => setClasses([2])}>Ground only</button>
-            <button onClick={() => setClasses([3, 4, 5])}>
-              Vegetation only
+            <button type="button" onClick={() => setClasses(null)}>
+              Semua kelas
             </button>
-            <button onClick={() => setClasses([])}>Hide all</button>
-            <button onClick={() => setColor("classification")}>
-              Use class colors
+            <button type="button" onClick={() => setClasses([2])}>
+              Tanah saja
+            </button>
+            <button type="button" onClick={() => setClasses([3, 4, 5])}>
+              Vegetasi saja
+            </button>
+            <button type="button" onClick={() => setClasses([])}>
+              Sembunyikan semua
+            </button>
+            <button type="button" onClick={() => setColor("classification")}>
+              Gunakan warna kelas
             </button>
           </div>
           <div className="lidar-classes">
@@ -1106,19 +1621,16 @@ export default function PointCloudView({
                 </label>
               ))}
           </div>
-          <small>
-            Filters apply before sampling, including points absent from the
-            overview. Missing/invalid class values are gray in class-color mode
-            and included only with All classes. Class labels are not verified
-            tree identities.
-          </small>
         </details>
       )}
+
+      {/* Stage Utama: Kanvas 3D Terang / Basemap 3D + Point Cloud */}
       <div className="lidar-stage">
         <div
           className={`lidar-canvas ${selecting ? "lidar-selecting" : ""}`}
           ref={container}
         />
+
         {dragRegion && (
           <div
             className="lidar-selection"
@@ -1130,125 +1642,214 @@ export default function PointCloudView({
             }}
           />
         )}
+
         <div className="lidar-banner">
-          {scan?.is_demo && (
-            <span className="lidar-chip lidar-demo">
-              SYNTHETIC DEMONSTRATION
+          <span className="lidar-chip accent">
+            <Layers size={12} />
+            <span>
+              {groundStyle === "basemap" ? "Basemap 3D" : "Grid Putih 3D"} ·
+              Z-Up
             </span>
-          )}
-          <span className="lidar-chip">
-            {scan?.coordinate_state === "local"
-              ? "Unpositioned · local coordinates"
-              : scan?.crs || "Coordinate frame loading"}
           </span>
+
+          {scan?.is_demo && (
+            <span className="lidar-chip lidar-demo">SIMULASI DEMO</span>
+          )}
+
+          {hasScan ? (
+            <span className="lidar-chip">
+              {scan?.coordinate_state === "local"
+                ? "Koordinat lokal"
+                : scan?.crs || "Memuat koordinat…"}
+            </span>
+          ) : (
+            <span className="lidar-chip">Lembar 120 × 120 m</span>
+          )}
+
           {tree && (
             <span className="lidar-chip">
               {tree.tag}
-              {focus ? " · clipped region" : " · selected"}
+              {focus ? " · terpotong" : " · terpilih"}
             </span>
           )}
         </div>
-        {(webglError || (!cloud && loading)) && (
-          <div className="lidar-empty" role="status">
-            {webglError || "Preparing the first point-cloud preview…"}
+
+        {webglError && (
+          <div className="lidar-empty-overlay" role="status">
+            <div className="lidar-empty-card">{webglError}</div>
           </div>
         )}
-        {selecting && (
-          <div className="lidar-banner" style={{ top: 52 }} role="status">
-            <span className="lidar-chip">
-              Drag a rectangle · Escape cancels · Full vertical range retained ·
-              Top view gives the clearest footprint
+
+        {!webglError && hasScan && !cloud && loading && (
+          <div className="lidar-banner" style={{ top: 48 }} role="status">
+            <span className="lidar-chip accent">
+              Menyiapkan pratinjau point cloud…
             </span>
           </div>
         )}
-        {cloud && cloud.loaded === 0 && !loading && !selecting && (
-          <div className="lidar-empty">
-            No points match this area and class filter.
-            <br />
-            Try All classes, a larger region, or Overview.
+
+        {!webglError && !hasScan && (
+          <div
+            className="lidar-grid-guide"
+            role="region"
+            aria-label="Panduan ruang 3D"
+          >
+            <div className="lidar-grid-guide-head">
+              <strong>Ruang Basemap 3D Siap Digunakan</strong>
+              <button
+                type="button"
+                onClick={overview}
+                title="Atur ulang posisi kamera perspektif"
+              >
+                <RotateCcw size={12} />
+                <span>Reset sudut</span>
+              </button>
+            </div>
+            <p>
+              Putar, geser, dan perbesar lembar{" "}
+              <strong style={{ color: "#1e5631" }}>Basemap 3D</strong> ini
+              secara bebas. Unggah berkas LAS, LAZ, atau XYZ CSV (maks. 3 GB)
+              melalui panel <strong>Pustaka Pemindaian</strong> untuk
+              menampilkan struktur pohon 3D.
+            </p>
+            {canEdit && onImport && (
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="lidar-primary"
+                  onClick={onImport}
+                >
+                  <Upload size={13.5} />
+                  <span>Impor pemindaian</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
+
+        {selecting && (
+          <div className="lidar-banner" style={{ top: 48 }} role="status">
+            <span className="lidar-chip accent">
+              Seret persegi pada kanvas · Esc untuk batal · Tampilan Atas
+              memberikan jejak paling jelas
+            </span>
+          </div>
+        )}
+
+        {cloud && cloud.loaded === 0 && !loading && !selecting && (
+          <div className="lidar-empty-overlay">
+            <div className="lidar-empty-card">
+              Tidak ada titik yang cocok dengan filter area dan kelas saat ini.
+              <br />
+              Coba pilih Semua kelas, perluas area, atau klik ikon Perspektif.
+            </div>
+          </div>
+        )}
+
         <div className="lidar-status">
           <span className="lidar-chip">
             {cloud
-              ? `${cloud.loaded.toLocaleString()} / ${cloud.matched_total.toLocaleString()} points${
-                  loading ? " · refining…" : ""
+              ? `${cloud.loaded.toLocaleString(
+                  "id-ID"
+                )} / ${cloud.matched_total.toLocaleString("id-ID")} titik${
+                  loading ? " · memperhalus…" : ""
                 }`
-              : "Waiting for points"}
+              : hasScan
+              ? "Menunggu data titik…"
+              : "Sumbu: X (Merah) · Y (Hijau) · Z Elevasi (Biru)"}
           </span>
           <span className="lidar-chip">
-            Orbit · drag / Pan · right drag / Zoom · scroll
+            Orbit · seret kiri / Geser · seret kanan / Zoom · gulir
           </span>
         </div>
       </div>
-      <div className="lidar-bar lidar-region-note" role="status">
-        {regionBounds
-          ? "Selected area"
-          : focus
-          ? "Tree region"
-          : cameraBounds && adaptive
-          ? "Visible-area detail"
-          : "Whole-scan overview"}
-        {requestedBounds
-          ? ` · ${(requestedBounds[3] - requestedBounds[0]).toFixed(1)} × ${(
-              requestedBounds[4] - requestedBounds[1]
-            ).toFixed(1)} m · full vertical range`
-          : ""}
-        {adaptive
-          ? " · automatic refinement on zoom/pan"
-          : " · adaptive detail paused"}
-        {loading ? " · loading points…" : ""}
-      </div>
+
+      {hasScan && (
+        <div className="lidar-bar lidar-region-note" role="status">
+          <Info size={13} style={{ flex: "none" }} />
+          <span>
+            {regionBounds
+              ? "Area terpilih"
+              : focus
+              ? "Wilayah pohon"
+              : cameraBounds && adaptive
+              ? "Detail area terlihat"
+              : "Tampilan keseluruhan scan"}
+            {requestedBounds
+              ? ` · ${(requestedBounds[3] - requestedBounds[0]).toFixed(
+                  1
+                )} × ${(requestedBounds[4] - requestedBounds[1]).toFixed(
+                  1
+                )} m · rentang vertikal penuh`
+              : ""}
+            {adaptive
+              ? " · penyempurnaan otomatis saat zoom/geser"
+              : " · detail adaptif dijeda"}
+            {loading ? " · memuat titik…" : ""}
+          </span>
+        </div>
+      )}
+
       {error && (
         <div className="lidar-error" role="alert">
           {error}
         </div>
       )}
-      <div className="lidar-bar">
-        {(
-          [
-            ["inspect", "Inspect"],
-            ["distance", "Distance"],
-            ["vertical_difference", "Vertical Δ"],
-            ["cross_section", "Cross-section"],
-            ["note", "Note"],
-          ] as [Mode, string][]
-        ).map(([value, label]) => (
-          <button
-            key={value}
-            aria-pressed={mode === value}
-            disabled={value !== "inspect" && !canEdit}
-            onClick={() => {
-              setMode(value);
-              setPicks([]);
-              setInspector(value !== "inspect" || inspector);
-            }}
-          >
-            {label}
-          </button>
-        ))}
-        {tree && manualBounds && canEdit && (
-          <button onClick={saveRegion} disabled={saving || loading}>
-            Link region to tree
-          </button>
-        )}
-      </div>
-      {inspector && (
+
+      {hasScan && (
+        <div className="lidar-bar">
+          {(
+            [
+              ["inspect", "Inspeksi", MousePointerClick],
+              ["distance", "Jarak", Ruler],
+              ["vertical_difference", "Selisih ΔZ", ArrowUpDown],
+              ["cross_section", "Penampang", Scissors],
+              ["note", "Catatan", StickyNote],
+            ] as const
+          ).map(([value, label, Icon]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              disabled={value !== "inspect" && !canEdit}
+              onClick={() => {
+                setMode(value);
+                setPicks([]);
+                setInspector(value !== "inspect" || inspector);
+              }}
+            >
+              <Icon size={13} />
+              <span>{label}</span>
+            </button>
+          ))}
+          {tree && manualBounds && canEdit && (
+            <button
+              type="button"
+              onClick={saveRegion}
+              disabled={saving || loading}
+            >
+              Tautkan wilayah ke pohon
+            </button>
+          )}
+        </div>
+      )}
+
+      {hasScan && inspector && (
         <div className="lidar-inspector">
           <div>
             <h4>
               {mode === "inspect"
-                ? "Source point inspection"
+                ? "Inspeksi titik sumber"
                 : mode === "cross_section"
-                ? "Manual horizontal chord"
-                : `Draft ${mode.replaceAll("_", " ")}`}
+                ? "Tali busur horizontal manual"
+                : `Draf pengukuran (${mode.replaceAll("_", " ")})`}
             </h4>
             <p>
               {mode === "inspect"
-                ? "Click a point to inspect its coordinates and reviewed tree segment."
+                ? "Klik titik pada awan titik untuk memeriksa koordinat dan segmen pohon."
                 : mode === "note"
-                ? "Click one point and describe the evidence."
-                : "Click two source points to define the measurement."}
+                ? "Klik satu titik lalu tuliskan catatan bukti lapangan."
+                : "Klik dua titik sumber untuk menentukan pengukuran."}
             </p>
             {picks.map((pick, i) => (
               <p className="lidar-mono" key={`${pick.index}-${i}`}>
@@ -1258,42 +1859,49 @@ export default function PointCloudView({
             ))}
             {measurement !== null && (
               <p>
-                <strong>{measurement.toFixed(3)} m</strong>
+                <strong style={{ color: "#1e5631" }}>
+                  {measurement.toFixed(3)} m
+                </strong>
                 {mode === "vertical_difference"
-                  ? " · second elevation minus first"
+                  ? " · selisih elevasi titik kedua dikurangi pertama"
                   : mode === "cross_section"
-                  ? " · horizontal chord; not fitted DBH"
-                  : " · straight 3D distance"}
+                  ? " · jarak horizontal; bukan fitting DBH otomatis"
+                  : " · jarak lurus 3D"}
               </p>
             )}
             {candidates.length > 0 && (
               <div className="lidar-candidates">
                 {candidates.map((c) => (
-                  <button key={c.id} onClick={() => onTreeSelect?.(c.id)}>
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onTreeSelect?.(c.id)}
+                  >
                     {c.tag} · {c.distance_m} m
                   </button>
                 ))}
               </div>
             )}
             {candidates.length > 0 && (
-              <small>
-                Proximity candidates require review; overlapping crowns may
-                belong to different trees.
+              <small style={{ color: "#68717a" }}>
+                Kandidat kedekatan perlu ditinjau; tajuk yang tumpang tindih
+                dapat berasal dari pohon berbeda.
               </small>
             )}
             {mode !== "inspect" && (
               <>
                 <label className="lidar-sr" htmlFor={`lidar-note-${scanId}`}>
-                  Annotation notes
+                  Catatan anotasi
                 </label>
                 <textarea
                   id={`lidar-note-${scanId}`}
-                  placeholder="Describe the measurement and any limitations…"
+                  placeholder="Jelaskan hasil pengukuran dan catatan keterbatasannya…"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                 />
                 <div className="lidar-actions">
                   <button
+                    type="button"
                     className="lidar-primary"
                     disabled={
                       saving ||
@@ -1302,19 +1910,21 @@ export default function PointCloudView({
                     }
                     onClick={saveAnnotation}
                   >
-                    {saving ? "Saving…" : "Save draft annotation"}
+                    {saving ? "Menyimpan…" : "Simpan draf anotasi"}
                   </button>
-                  <button onClick={() => setPicks([])}>Clear points</button>
+                  <button type="button" onClick={() => setPicks([])}>
+                    Hapus titik
+                  </button>
                 </div>
               </>
             )}
           </div>
           <div>
-            <h4>Saved evidence{tree ? ` · ${tree.tag}` : ""}</h4>
+            <h4>Bukti tersimpan{tree ? ` · ${tree.tag}` : ""}</h4>
             {!selectedAnnotations.length && (
               <p>
-                No annotations yet. Saved evidence retains its exact source
-                points and registration version.
+                Belum ada anotasi. Bukti yang disimpan mempertahankan koordinat
+                titik sumber dan versi registrasinya.
               </p>
             )}
             {selectedAnnotations.map((item) => (
@@ -1327,18 +1937,19 @@ export default function PointCloudView({
                 </strong>
                 <p>{item.note}</p>
                 <small>
-                  {item.status} · registration {item.registration_version} ·{" "}
-                  {new Date(item.created_at).toLocaleDateString()}
+                  {item.status} · registrasi v{item.registration_version} ·{" "}
+                  {new Date(item.created_at).toLocaleDateString("id-ID")}
                   {item.needs_review
-                    ? " · registration changed — review required"
+                    ? " · registrasi berubah — perlu peninjauan ulang"
                     : ""}
                 </small>
                 <div className="lidar-actions">
                   <button
+                    type="button"
                     onClick={() => {
                       if (item.needs_review) {
                         setError(
-                          "This annotation uses an earlier registration; its coordinates remain historical. Open the corresponding registration to inspect it."
+                          "Anotasi ini menggunakan versi registrasi sebelumnya. Buka versi registrasi terkait untuk memeriksanya."
                         );
                         return;
                       }
@@ -1351,12 +1962,13 @@ export default function PointCloudView({
                       setMode("inspect");
                     }}
                   >
-                    Show points
+                    Tampilkan titik
                   </button>
                   {canReview &&
                     item.status !== "approved" &&
                     !item.needs_review && (
                       <button
+                        type="button"
                         onClick={async () => {
                           try {
                             await post(
@@ -1373,7 +1985,7 @@ export default function PointCloudView({
                           }
                         }}
                       >
-                        Approve
+                        Setujui
                       </button>
                     )}
                 </div>
@@ -1382,29 +1994,40 @@ export default function PointCloudView({
           </div>
         </div>
       )}
-      <div className="lidar-footer">
-        {cloud?.is_decimated
-          ? "Display is sampled; all source points are retained for analysis. "
-          : "Full source point records retained. "}
-        {focus ? "A clipped region may include neighboring vegetation. " : ""}
-        {scan?.coordinate_state === "local"
-          ? "Unpositioned scans cannot identify nearby mapped trees. "
-          : ""}
-        <span className="lidar-warning">
-          {scan?.is_demo
-            ? "Synthetic geometry; no surveyed accuracy or scientific estimates."
-            : scan?.quality_status}
-        </span>
-        <br />Z is elevation · vertical reference:{" "}
-        {scan?.vertical_reference || "unknown"} ·{" "}
-        <a style={{ color: "#c4dfab" }} href={`/api/scans/${scanId}/file`}>
-          Original scan
-        </a>{" "}
-        ·{" "}
-        <a style={{ color: "#c4dfab" }} href={`/api/scans/${scanId}/analysis`}>
-          Complete analysis CSV
-        </a>
-      </div>
+
+      {hasScan && (
+        <div className="lidar-footer">
+          {cloud?.is_decimated
+            ? "Tampilan menggunakan sampel adaptif; seluruh titik sumber tetap tersimpan untuk analisis. "
+            : "Seluruh rekaman titik sumber tersimpan penuh. "}
+          {focus
+            ? "Area yang dipotong dapat mencakup vegetasi di sekitarnya. "
+            : ""}
+          {scan?.coordinate_state === "local"
+            ? "Pemindaian lokal belum dapat mencocokkan posisi pohon di peta. "
+            : ""}
+          <span className="lidar-warning">
+            {scan?.is_demo
+              ? "Geometri simulasi; bukan hasil survei lapangan."
+              : scan?.quality_status}
+          </span>
+          {" · "}
+          Referensi vertikal: {scan?.vertical_reference || "unknown"} ·{" "}
+          <a
+            style={{ color: "#1e5631", fontWeight: 600 }}
+            href={`/api/scans/${scanId}/file`}
+          >
+            Unduh sumber
+          </a>{" "}
+          ·{" "}
+          <a
+            style={{ color: "#1e5631", fontWeight: 600 }}
+            href={`/api/scans/${scanId}/analysis`}
+          >
+            CSV analisis
+          </a>
+        </div>
+      )}
     </section>
   );
 }

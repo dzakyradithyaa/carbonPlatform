@@ -1,30 +1,1343 @@
-import { useState,useEffect } from 'react'
-import { Upload, Box, ScanLine, Download, MapPin, GitCompareArrows, FileCheck2 } from 'lucide-react'
-import type { Site,Survey,Scan,User,Tree } from '../types'
-import { formatNumber,formatDate } from '../types'
-import { api,post } from '../api'
-import { Empty,ErrorNote,Field,Modal } from './UI'
-import PointCloudView from './PointCloudView'
-import ProcessingStatus from './ProcessingStatus'
+import { useState, useEffect, useMemo } from "react";
+import type { CSSProperties } from "react";
+import {
+  Upload,
+  Box,
+  ScanLine,
+  Download,
+  MapPin,
+  GitCompareArrows,
+  FileCheck2,
+  Search,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  AlertTriangle,
+  History,
+  RotateCcw,
+} from "lucide-react";
+import type { Site, Survey, Scan, User, Tree } from "../types";
+import { formatNumber, formatDate } from "../types";
+import { api, post } from "../api";
+import { Empty, ErrorNote, Field, Modal } from "./UI";
+import PointCloudView from "./PointCloudView";
+import ProcessingStatus from "./ProcessingStatus";
+import { t } from "../theme";
+import {
+  DARK_GREEN,
+  DARK_GREEN_SOFT,
+  DARK_GREEN_TINT,
+  useIsCompact,
+} from "./Navbar";
 
-export default function LidarPage({site,survey,surveys,scans,user,selectedTree,onTreeSelect,onSurvey,onRefresh,notify}:{site:Site;survey?:Survey;surveys:Survey[];scans:Scan[];user:User;selectedTree?:Tree;onTreeSelect:(id:string)=>void;onSurvey:(id:string)=>void;onRefresh:()=>void;notify:(m:string)=>void}){
-  const [scanId,setScanId]=useState(''),[compareId,setCompareId]=useState(''),[dialog,setDialog]=useState(''),[registrationHistory,setRegistrationHistory]=useState<any[]>([])
-  useEffect(()=>{setScanId(previous=>scans.some(s=>s.id===previous&&s.survey_id===survey?.id)?previous:scans.find(s=>s.survey_id===survey?.id)?.id||scans[0]?.id||'');setCompareId('')},[site.id,survey?.id,scans.length])
-  const scan=scans.find(s=>s.id===scanId),canEdit=user.role!=='viewer',canReview=['researcher','admin'].includes(user.role)
-  useEffect(()=>{if(scanId)api<any[]>(`/scans/${scanId}/registrations`).then(setRegistrationHistory).catch(()=>setRegistrationHistory([]))},[scanId,scans])
-  return <div className="page-content lidar-page"><div className="page-intro"><div><span className="eyebrow">DIMENSI BARU UNTUK SETIAP POHON</span><h1>Ruang LiDAR</h1><p>Periksa struktur pohon dan simpan bukti dari setiap pemindaian.</p></div>{canEdit&&<button className="button primary" disabled={!survey} onClick={()=>setDialog('upload')}><Upload size={17}/>Impor pemindaian</button>}</div><div className="lidar-layout"><aside className="scan-library"><div className="section-heading"><h2>Pemindaian <span>{scans.length}</span></h2><Box size={18}/></div>{scans.map(s=><button className={`scan-card ${scanId===s.id?'selected':''}`} onClick={()=>{setScanId(s.id);onSurvey(s.survey_id);setCompareId('')}} key={s.id}><div className="scan-thumb"><ScanLine size={32}/><div className="scan-dots"/></div><strong>{s.name}</strong><span>{formatNumber(s.point_count,0)} titik · {s.units}</span><small><MapPin size={12}/>{s.coordinate_state==='referenced'?'Koordinat terreferensi':'Koordinat lokal'}{s.is_demo?' · DEMO':''}</small></button>)}{!scans.length&&<Empty title="Belum ada pemindaian">Unggah LAS, LAZ, atau XYZ CSV.</Empty>}</aside><section className="scan-workspace">{scan?<><div className="scan-workspace-bar"><div><h3>{scan.name}</h3><span>{scan.crs||'Koordinat lokal'} · {surveys.find(s=>s.id===scan.survey_id)?.name} · Registrasi v{scan.registration_version||0}</span></div><div className="button-group"><a className="button secondary small" href={`/api/scans/${scan.id}/file`}><Download size={14}/>Sumber</a>{canReview&&<button className="button secondary small" onClick={()=>setDialog('register')}><FileCheck2 size={14}/>Registrasi</button>}</div></div><ProcessingStatus siteId={site.id} scanId={scan.id} canEdit={canEdit} onComplete={onRefresh}/><div className="compare-scan-select"><GitCompareArrows size={16}/><label htmlFor="compare-scan">Bandingkan pemindaian</label><select id="compare-scan" value={compareId} onChange={e=>setCompareId(e.target.value)}><option value="">Satu pemindaian</option>{scans.filter(s=>s.id!==scan.id).map(s=><option value={s.id} key={s.id}>{s.name}</option>)}</select></div><p className="footnote">{compareId?'Periksa kesamaan CRS, datum vertikal, cakupan, dan checkpoint kedua scan. Tampilan berdampingan belum membuktikan perubahan struktur pohon.':'Elevasi titik bukan tinggi pohon. Gunakan titik tanah dan bukti pengukuran yang sesuai.'}</p><div className={`scan-viewers ${compareId?'comparing':''}`}><PointCloudView key={`${scan.id}-${scan.registration_version}`} scanId={scan.id} tree={selectedTree} onTreeSelect={onTreeSelect} onNotice={notify} syncGroup={compareId?`compare-${site.id}`:undefined}/>{compareId&&<PointCloudView scanId={compareId} tree={selectedTree} onTreeSelect={onTreeSelect} onNotice={notify} syncGroup={`compare-${site.id}`}/>}</div>{registrationHistory.length>0&&<details className="surface registration-history"><summary>Riwayat registrasi · {registrationHistory.length} versi</summary>{registrationHistory.map((r:any)=><div className="list-row" key={r.id}><strong>v{r.version}</strong><span>{r.evidence?.reason}</span><small>{formatDate(r.created_at)}</small></div>)}</details>}</>:<div className="surface"><Empty title="Lihat kawasan dalam tiga dimensi" icon={<ScanLine size={38}/>}>Mulai dengan pemindaian yang telah diregistrasi di CloudCompare, atau inspeksi scan lokal sebelum menentukan posisinya.</Empty></div>}</section></div>
-  {dialog==='upload'&&survey&&<ScanUpload site={site} survey={survey} onClose={()=>setDialog('')} onSaved={()=>{setDialog('');onRefresh();notify('Pemindaian tersimpan dan siap diperiksa.')}}/>}{dialog==='register'&&scan&&<RegistrationModal scan={scan} onClose={()=>setDialog('')} onSaved={()=>{setDialog('');onRefresh();notify('Versi registrasi baru tersimpan.')}}/>}</div>
+const CARBON_BLACK = "#191919";
+const BORDER_GRAY = "#dfe3e7";
+const DIVIDER_GRAY = "#eceff2";
+const MAX_LIDAR_BYTES = 3 * 1024 * 1024 * 1024; // 3 GB
+
+export default function LidarPage({
+  site,
+  survey,
+  surveys,
+  scans: rawScans,
+  user,
+  selectedTree,
+  onTreeSelect,
+  onSurvey,
+  onRefresh,
+  notify,
+}: {
+  site: Site;
+  survey?: Survey;
+  surveys: Survey[];
+  scans: Scan[];
+  user: User;
+  selectedTree?: Tree;
+  onTreeSelect: (id: string) => void;
+  onSurvey: (id: string) => void;
+  onRefresh: () => void;
+  notify: (m: string) => void;
+}) {
+  const isCompact = useIsCompact(900);
+  const isSmallMobile = useIsCompact(580);
+
+  const isDemoContext = Boolean(site.is_demo || survey?.is_demo);
+  const scans = useMemo(
+    () => (isDemoContext ? [] : rawScans.filter((s) => !s.is_demo)),
+    [isDemoContext, rawScans]
+  );
+
+  const [scanId, setScanId] = useState("");
+  const [compareId, setCompareId] = useState("");
+  const [scanFilter, setScanFilter] = useState("");
+  const [dialog, setDialog] = useState<"" | "upload" | "register">("");
+  const [registrationHistory, setRegistrationHistory] = useState<any[]>([]);
+  const [libraryExpanded, setLibraryExpanded] = useState(true);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const [hoveredScanId, setHoveredScanId] = useState<string | null>(null);
+  const [downloadHover, setDownloadHover] = useState(false);
+  const [registerHover, setRegisterHover] = useState(false);
+  const [historyHover, setHistoryHover] = useState(false);
+
+  useEffect(() => {
+    setScanId((previous) => {
+      if (scans.some((s) => s.id === previous)) return previous;
+      return (
+        scans.find((s) => s.survey_id === survey?.id)?.id || scans[0]?.id || ""
+      );
+    });
+    setCompareId("");
+  }, [site.id, survey?.id, scans]);
+
+  const scan = scans.find((s) => s.id === scanId);
+  const compareScan = scans.find(
+    (s) => s.id === compareId && s.id !== scan?.id
+  );
+  const canEdit = user.role !== "viewer";
+  const canReview = ["researcher", "admin"].includes(user.role);
+
+  useEffect(() => {
+    if (!scanId) {
+      setRegistrationHistory([]);
+      return;
+    }
+    let active = true;
+    api<any[]>(`/scans/${scanId}/registrations`)
+      .then((res) => {
+        if (active) setRegistrationHistory(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        if (active) setRegistrationHistory([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scanId, scans]);
+
+  const filteredScans = useMemo(() => {
+    const q = scanFilter.trim().toLowerCase();
+    if (!q) return scans;
+    return scans.filter((s) => {
+      const surveyName =
+        surveys.find((sv) => sv.id === s.survey_id)?.name || "";
+      return [s.name, s.crs, surveyName].some((val) =>
+        String(val || "")
+          .toLowerCase()
+          .includes(q)
+      );
+    });
+  }, [scans, scanFilter, surveys]);
+
+  const miniBtnStyle = (hovered: boolean, active = false): CSSProperties => ({
+    height: 28,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    padding: "0 9px",
+    borderRadius: 6,
+    border: `1px solid ${active || hovered ? DARK_GREEN : "#d5dbe0"}`,
+    background: active
+      ? DARK_GREEN_SOFT
+      : hovered
+      ? DARK_GREEN_TINT
+      : "#ffffff",
+    color: active || hovered ? DARK_GREEN : "#252b31",
+    fontFamily: "inherit",
+    fontSize: 11.5,
+    fontWeight: 600,
+    textDecoration: "none",
+    whiteSpace: "nowrap",
+    cursor: "pointer",
+    transition:
+      "background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease",
+  });
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        minWidth: 0,
+        minHeight: 0,
+        flex: 1,
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        background: "#f4f6f7",
+        color: t.text,
+        fontFamily: t.font,
+      }}
+    >
+      {/* Kanvas 3D Satu Halaman Penuh */}
+      <section
+        aria-label="Ruang kerja point cloud LiDAR"
+        style={{
+          position: "relative",
+          isolation: "isolate",
+          flex: "1 1 auto",
+          minHeight: 360,
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: isCompact && compareScan ? "column" : "row",
+        }}
+      >
+        <div
+          style={{
+            flex: compareScan ? "1 1 50%" : "1 1 100%",
+            minWidth: 0,
+            minHeight: 0,
+            position: "relative",
+            borderRight:
+              compareScan && !isCompact ? `1px solid ${BORDER_GRAY}` : "none",
+            borderBottom:
+              compareScan && isCompact ? `1px solid ${BORDER_GRAY}` : "none",
+          }}
+        >
+          <PointCloudView
+            key={`${scan?.id || "empty"}-${scan?.registration_version || 0}`}
+            scanId={scan?.id || ""}
+            tree={selectedTree}
+            canEdit={canEdit}
+            fullPage
+            paneLabel={compareScan ? `Utama · ${scan?.name}` : undefined}
+            onImport={survey ? () => setDialog("upload") : undefined}
+            onTreeSelect={onTreeSelect}
+            onNotice={notify}
+            syncGroup={compareScan ? `compare-${site.id}` : undefined}
+          />
+        </div>
+
+        {compareScan && (
+          <div
+            style={{
+              flex: "1 1 50%",
+              minWidth: 0,
+              minHeight: 0,
+              position: "relative",
+            }}
+          >
+            <PointCloudView
+              key={`${compareScan.id}-${compareScan.registration_version || 0}`}
+              scanId={compareScan.id}
+              tree={selectedTree}
+              canEdit={canEdit}
+              fullPage
+              paneLabel={`Pembanding · ${compareScan.name}`}
+              onTreeSelect={onTreeSelect}
+              onNotice={notify}
+              syncGroup={`compare-${site.id}`}
+            />
+          </div>
+        )}
+
+        {/* Panel Floating Pustaka Pemindaian (Disamakan dengan Panel Map) */}
+        <aside
+          aria-label="Pustaka pemindaian LiDAR"
+          style={{
+            position: "absolute",
+            top: 56,
+            left: 14,
+            width: isSmallMobile ? "calc(100% - 28px)" : 292,
+            maxHeight: "calc(100% - 108px)",
+            background: "rgba(255, 255, 255, 0.96)",
+            backdropFilter: "blur(8px)",
+            border: `1px solid ${BORDER_GRAY}`,
+            borderRadius: 9,
+            boxShadow: "0 8px 24px rgba(25, 25, 25, 0.12)",
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            zIndex: 12,
+          }}
+        >
+          {/* Kepala Panel Floating */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "9px 12px",
+              background: CARBON_BLACK,
+              color: "#ffffff",
+              flex: "none",
+            }}
+          >
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                minWidth: 0,
+              }}
+            >
+              <Box size={14} style={{ color: "#86efac", flex: "none" }} />
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  letterSpacing: "0.02em",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Pustaka Pemindaian
+              </span>
+              <span
+                style={{
+                  padding: "1px 7px",
+                  borderRadius: 99,
+                  background: "rgba(134, 239, 172, 0.18)",
+                  color: "#86efac",
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                }}
+              >
+                {scans.length}
+              </span>
+            </div>
+
+            <div
+              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+            >
+              {canEdit && survey && (
+                <button
+                  type="button"
+                  onClick={() => setDialog("upload")}
+                  title="Impor pemindaian baru (maks. 3 GB)"
+                  aria-label="Impor pemindaian baru"
+                  style={{
+                    width: 24,
+                    height: 24,
+                    display: "grid",
+                    placeItems: "center",
+                    border: 0,
+                    borderRadius: 6,
+                    background: "rgba(30, 86, 49, 0.65)",
+                    color: "#86efac",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Upload size={13} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setLibraryExpanded((v) => !v)}
+                title={
+                  libraryExpanded
+                    ? "Ciutkan pustaka pemindaian"
+                    : "Buka pustaka pemindaian"
+                }
+                aria-label={
+                  libraryExpanded
+                    ? "Ciutkan pustaka pemindaian"
+                    : "Buka pustaka pemindaian"
+                }
+                aria-expanded={libraryExpanded}
+                style={{
+                  width: 24,
+                  height: 24,
+                  display: "grid",
+                  placeItems: "center",
+                  border: 0,
+                  borderRadius: 6,
+                  background: "transparent",
+                  color: "#d1d5db",
+                  cursor: "pointer",
+                }}
+              >
+                {libraryExpanded ? (
+                  <ChevronUp size={14} />
+                ) : (
+                  <ChevronDown size={14} />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Isi Panel Floating */}
+          {libraryExpanded && (
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+              }}
+            >
+              {/* Pencarian Scan */}
+              {scans.length > 2 && (
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderBottom: `1px solid ${DIVIDER_GRAY}`,
+                    background: "#fafbfb",
+                    flex: "none",
+                  }}
+                >
+                  <label
+                    style={{
+                      height: 30,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 7,
+                      padding: "0 9px",
+                      background: "#ffffff",
+                      border: `1px solid ${BORDER_GRAY}`,
+                      borderRadius: 6,
+                      color: "#78818a",
+                    }}
+                  >
+                    <Search size={13} style={{ flex: "none" }} />
+                    <input
+                      value={scanFilter}
+                      onChange={(e) => setScanFilter(e.target.value)}
+                      placeholder="Cari nama scan atau CRS…"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        border: 0,
+                        outline: 0,
+                        background: "transparent",
+                        fontFamily: "inherit",
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        color: CARBON_BLACK,
+                      }}
+                    />
+                    {scanFilter && (
+                      <button
+                        type="button"
+                        aria-label="Hapus pencarian scan"
+                        onClick={() => setScanFilter("")}
+                        style={{
+                          border: 0,
+                          padding: 2,
+                          background: "transparent",
+                          color: "#78818a",
+                          cursor: "pointer",
+                          display: "grid",
+                          placeItems: "center",
+                        }}
+                      >
+                        <X size={12.5} />
+                      </button>
+                    )}
+                  </label>
+                </div>
+              )}
+
+              {/* Daftar Kartu Scan (Tanpa Garis Sisi Hijau) */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  padding: "10px 12px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                {filteredScans.map((s) => {
+                  const isSelected = scanId === s.id;
+                  const isCompare = compareId === s.id;
+                  const isHovered = hoveredScanId === s.id;
+                  const isReferenced = s.coordinate_state === "referenced";
+                  const scanSurvey = surveys.find(
+                    (sv) => sv.id === s.survey_id
+                  );
+
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setScanId(s.id);
+                        if (s.survey_id && s.survey_id !== survey?.id) {
+                          onSurvey(s.survey_id);
+                        }
+                        if (compareId === s.id) setCompareId("");
+                      }}
+                      onMouseEnter={() => setHoveredScanId(s.id)}
+                      onMouseLeave={() => setHoveredScanId(null)}
+                      style={{
+                        textAlign: "left",
+                        padding: "9px 10px",
+                        borderRadius: 7,
+                        border: `1px solid ${
+                          isSelected
+                            ? DARK_GREEN
+                            : isCompare
+                            ? "#d97706"
+                            : isHovered
+                            ? "#b8c4be"
+                            : BORDER_GRAY
+                        }`,
+                        background: isSelected
+                          ? DARK_GREEN_TINT
+                          : isHovered
+                          ? "#f8faf9"
+                          : "#ffffff",
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 5,
+                        transition:
+                          "background-color 0.15s ease, border-color 0.15s ease",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            minWidth: 0,
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 24,
+                              height: 24,
+                              borderRadius: 6,
+                              background: isSelected ? DARK_GREEN : "#f0f3f1",
+                              color: isSelected ? "#ffffff" : DARK_GREEN,
+                              display: "grid",
+                              placeItems: "center",
+                              flex: "none",
+                            }}
+                          >
+                            <ScanLine size={13} />
+                          </span>
+                          <strong
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: CARBON_BLACK,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {s.name}
+                          </strong>
+                        </div>
+
+                        <span
+                          style={{
+                            padding: "1px 6px",
+                            borderRadius: 5,
+                            background: "#eef1f3",
+                            color: "#525b64",
+                            fontSize: 10,
+                            fontWeight: 600,
+                            flex: "none",
+                          }}
+                        >
+                          v{s.registration_version || 0}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: 5,
+                          fontSize: 11,
+                          fontWeight: 500,
+                          color: "#5c6670",
+                        }}
+                      >
+                        <span>
+                          {formatNumber(s.point_count, 0)} titik (
+                          {s.units || "m"})
+                        </span>
+                        {scanSurvey && (
+                          <>
+                            <span style={{ color: "#cbd2d9" }}>·</span>
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                maxWidth: 115,
+                              }}
+                            >
+                              {scanSurvey.name}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            padding: "2px 7px",
+                            borderRadius: 6,
+                            fontSize: 10,
+                            fontWeight: 600,
+                            background: isReferenced
+                              ? DARK_GREEN_SOFT
+                              : "#fef3c7",
+                            color: isReferenced ? DARK_GREEN : "#92400e",
+                          }}
+                        >
+                          <MapPin size={10} />
+                          {isReferenced
+                            ? s.crs || "Terreferensi"
+                            : "Koordinat lokal"}
+                        </span>
+
+                        {isCompare && (
+                          <span
+                            style={{
+                              padding: "2px 6px",
+                              borderRadius: 6,
+                              background: "#fef3c7",
+                              color: "#92400e",
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }}
+                          >
+                            Pembanding
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+
+                {!scans.length && (
+                  <div style={{ padding: "8px 4px" }}>
+                    <Empty title="Belum ada pemindaian">
+                      Gunakan tombol impor untuk menambahkan berkas LAS, LAZ,
+                      atau XYZ CSV (maks. 3 GB).
+                    </Empty>
+                  </div>
+                )}
+
+                {scans.length > 0 && !filteredScans.length && (
+                  <div
+                    style={{
+                      padding: "14px 8px",
+                      textAlign: "center",
+                      fontSize: 11.5,
+                      color: "#68717a",
+                    }}
+                  >
+                    Tidak ada scan yang cocok dengan &ldquo;{scanFilter}&rdquo;.
+                  </div>
+                )}
+              </div>
+
+              {/* Kontrol Scan Aktif */}
+              {scan && (
+                <div
+                  style={{
+                    borderTop: `1px solid ${DIVIDER_GRAY}`,
+                    background: "#fafbfb",
+                    padding: "10px 12px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    flex: "none",
+                  }}
+                >
+                  <ProcessingStatus
+                    siteId={site.id}
+                    scanId={scan.id}
+                    canEdit={canEdit}
+                    onComplete={onRefresh}
+                  />
+
+                  {scans.length > 1 && (
+                    <label
+                      htmlFor="compare-scan"
+                      style={{
+                        height: 30,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "0 8px",
+                        borderRadius: 6,
+                        border: `1px solid ${
+                          compareScan ? DARK_GREEN : "#d5dbe0"
+                        }`,
+                        background: compareScan ? DARK_GREEN_TINT : "#ffffff",
+                        color: compareScan ? DARK_GREEN : "#374151",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <GitCompareArrows size={13} style={{ flex: "none" }} />
+                      <span style={{ whiteSpace: "nowrap" }}>Bandingkan:</span>
+                      <select
+                        id="compare-scan"
+                        value={compareId}
+                        onChange={(e) => setCompareId(e.target.value)}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          border: 0,
+                          outline: 0,
+                          background: "transparent",
+                          fontFamily: "inherit",
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: CARBON_BLACK,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <option value="">Satu pemindaian</option>
+                        {scans
+                          .filter((s) => s.id !== scan.id)
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    {canReview && (
+                      <button
+                        type="button"
+                        onClick={() => setDialog("register")}
+                        onMouseEnter={() => setRegisterHover(true)}
+                        onMouseLeave={() => setRegisterHover(false)}
+                        style={miniBtnStyle(registerHover)}
+                      >
+                        <FileCheck2 size={13} />
+                        <span>Registrasi</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={`/api/scans/${scan.id}/file`}
+                      onMouseEnter={() => setDownloadHover(true)}
+                      onMouseLeave={() => setDownloadHover(false)}
+                      style={miniBtnStyle(downloadHover)}
+                    >
+                      <Download size={13} />
+                      <span>Sumber</span>
+                    </a>
+
+                    {registrationHistory.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen((v) => !v)}
+                        onMouseEnter={() => setHistoryHover(true)}
+                        onMouseLeave={() => setHistoryHover(false)}
+                        style={miniBtnStyle(historyHover, historyOpen)}
+                      >
+                        <History size={13} />
+                        <span>v{registrationHistory.length}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {historyOpen && registrationHistory.length > 0 && (
+                    <div
+                      style={{
+                        maxHeight: 110,
+                        overflowY: "auto",
+                        borderRadius: 7,
+                        border: `1px solid ${BORDER_GRAY}`,
+                        background: "#ffffff",
+                        padding: "6px 9px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 5,
+                      }}
+                    >
+                      {registrationHistory.map((r: any, idx: number) => (
+                        <div
+                          key={r.id || idx}
+                          style={{
+                            fontSize: 11,
+                            color: "#374151",
+                            borderBottom:
+                              idx === registrationHistory.length - 1
+                                ? "none"
+                                : `1px solid ${DIVIDER_GRAY}`,
+                            paddingBottom:
+                              idx === registrationHistory.length - 1 ? 0 : 4,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              fontWeight: 600,
+                              color: CARBON_BLACK,
+                            }}
+                          >
+                            <span>v{r.version}</span>
+                            <span
+                              style={{
+                                fontWeight: 400,
+                                color: "#68717a",
+                                fontSize: 10,
+                              }}
+                            >
+                              {formatDate(r.created_at)}
+                            </span>
+                          </div>
+                          <div style={{ color: "#5c6670", marginTop: 1 }}>
+                            {r.evidence?.reason ||
+                              r.reason ||
+                              "Pembaruan registrasi"}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 6,
+                      padding: "7px 9px",
+                      borderRadius: 7,
+                      border: `1px solid ${
+                        compareScan ? "#fde68a" : DIVIDER_GRAY
+                      }`,
+                      background: compareScan ? "#fffbeb" : "#ffffff",
+                      color: compareScan ? "#92400e" : "#4b5563",
+                      fontSize: 10.5,
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {compareScan ? (
+                      <AlertTriangle
+                        size={12.5}
+                        style={{ flex: "none", marginTop: 1 }}
+                      />
+                    ) : (
+                      <Info
+                        size={12.5}
+                        style={{
+                          flex: "none",
+                          marginTop: 1,
+                          color: DARK_GREEN,
+                        }}
+                      />
+                    )}
+                    <span>
+                      {compareScan
+                        ? "Periksa kesamaan CRS & datum vertikal kedua scan."
+                        : "Elevasi titik bukan tinggi pohon; gunakan klasifikasi tanah."}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </aside>
+      </section>
+
+      {/* Modal Unggah Pemindaian (Maks. 3 GB) */}
+      {dialog === "upload" && survey && (
+        <ScanUpload
+          site={site}
+          survey={survey}
+          onClose={() => setDialog("")}
+          onSaved={() => {
+            setDialog("");
+            onRefresh();
+            notify("Pemindaian tersimpan dan siap diperiksa.");
+          }}
+        />
+      )}
+
+      {/* Modal Catat Registrasi CloudCompare */}
+      {dialog === "register" && scan && (
+        <RegistrationModal
+          scan={scan}
+          user={user}
+          onClose={() => setDialog("")}
+          onSaved={() => {
+            setDialog("");
+            onRefresh();
+            notify("Versi registrasi baru tersimpan.");
+          }}
+        />
+      )}
+    </div>
+  );
 }
 
-function ScanUpload({site,survey,onClose,onSaved}:{site:Site;survey:Survey;onClose:()=>void;onSaved:()=>void}){
-  const[file,setFile]=useState<File|null>(null),[name,setName]=useState(''),[state,setState]=useState('local'),[crs,setCrs]=useState('EPSG:32749'),[units,setUnits]=useState('m'),[acquisition,setAcquisition]=useState('unknown'),[vertical,setVertical]=useState('unknown'),[device,setDevice]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('')
-  async function save(){if(!file)return;setBusy(true);setError('');const f=new FormData();Object.entries({site_id:site.id,survey_id:survey.id,name,coordinate_state:state,crs:state==='referenced'?crs:'',units,acquisition_type:acquisition,vertical_reference:vertical,device:device||'unknown',acquired_at:survey.acquired_at}).forEach(([k,v])=>f.append(k,v));f.append('file',file);try{await post('/scans',f);onSaved()}catch(e:any){setError(e.message)}finally{setBusy(false)}}
-  return <Modal title="Impor pemindaian LiDAR" subtitle={`${site.name} · ${survey.name}`} onClose={onClose}><form onSubmit={e=>{e.preventDefault();save()}}><label className="upload-zone compact"><Upload size={25}/><strong>{file?.name||'Pilih LAS, LAZ, atau XYZ CSV'}</strong><span>CSV: x, y, z; red, green, blue opsional</span><input required type="file" accept=".las,.laz,.csv,.xyz,.txt" onChange={e=>{const f=e.target.files?.[0]||null;setFile(f);if(f&&!name)setName(f.name.replace(/\.[^.]+$/,''))}}/></label><Field label="Nama pemindaian"><input required value={name} onChange={e=>setName(e.target.value)}/></Field><div className="form-grid"><Field label="Jenis akuisisi"><select value={acquisition} onChange={e=>setAcquisition(e.target.value)}>{[['unknown','Belum ditentukan'],['aerial','UAV / udara'],['ground','Terestrial'],['mobile','Handheld / mobile']].map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field><Field label="Satuan koordinat"><select value={units} onChange={e=>setUnits(e.target.value)}>{['m','cm','mm','ft','us-ft'].map(v=><option key={v}>{v}</option>)}</select></Field></div><Field label="Posisi pemindaian"><select value={state} onChange={e=>setState(e.target.value)}><option value="local">Koordinat lokal / belum direferensikan</option><option value="referenced">Sudah dalam koordinat peta</option></select></Field>{state==='referenced'&&<Field label="CRS proyeksi"><input required value={crs} onChange={e=>setCrs(e.target.value)} placeholder="EPSG:32749"/></Field>}<div className="form-grid"><Field label="Referensi vertikal"><input required value={vertical} onChange={e=>setVertical(e.target.value)} placeholder="Datum elevasi / unknown"/></Field><Field label="Perangkat"><input value={device} onChange={e=>setDevice(e.target.value)}/></Field></div>{state==='local'&&<div className="info-note">Scan dapat diperiksa dalam 3D. Penempatan di peta menunggu registrasi koordinat.</div>}<ErrorNote message={error}/><div className="modal-actions"><button className="button secondary" type="button" onClick={onClose}>Batal</button><button className="button primary" disabled={busy||!file}>{busy?'Mengunggah & memproses…':'Impor pemindaian'}</button></div></form></Modal>
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function RegistrationModal({scan,onClose,onSaved}:{scan:Scan;onClose:()=>void;onSaved:()=>void}){
-  const [crs,setCrs]=useState(scan.crs||'EPSG:32749'),[matrix,setMatrix]=useState('1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1'),[applied,setApplied]=useState(scan.coordinate_state==='referenced'),[controls,setControls]=useState(''),[checkpoints,setCheckpoints]=useState(''),[reason,setReason]=useState(''),[tolerance,setTolerance]=useState('0.1'),[error,setError]=useState(''),[busy,setBusy]=useState(false)
-  function pairs(value:string){return value.trim()?value.trim().split('\n').map((line,i)=>{const v=line.trim().split(/[,\s]+/).map(Number);if(v.length!==6||v.some(x=>!Number.isFinite(x)))throw new Error(`Baris kontrol ${i+1}: masukkan enam angka X Y Z referensiX referensiY referensiZ.`);return {label:`P${i+1}`,source:v.slice(0,3),target:v.slice(3,6)}}):[]}
-  async function save(){setError('');setBusy(true);try{const m=matrix.trim().split(/[,\s]+/).map(Number);if(m.length!==16||m.some(x=>!Number.isFinite(x)))throw new Error('Matriks harus memuat 16 angka (4 × 4).');await post(`/scans/${scan.id}/registrations`,{expected_version:scan.registration_version||0,target_crs:crs,matrix:m,already_applied:applied,source_frame:scan.crs||'original local metric frame',target_frame:crs,controls:pairs(controls),checkpoints:pairs(checkpoints),tolerance_m:Number(tolerance),global_shift:[0,0,0],global_scale:1,scale_reason:'',software:'CloudCompare',operator:'PRIME SteP reviewer',reason,vertical_reference:'As documented in source scan'});onSaved()}catch(e:any){setError(e.message)}finally{setBusy(false)}}
-  return <Modal title="Catat registrasi CloudCompare" subtitle={`${scan.name} · sumber asli tetap disimpan`} wide onClose={onClose}><form onSubmit={e=>{e.preventDefault();save()}}><div className="form-grid"><Field label="CRS target"><input required value={crs} onChange={e=>setCrs(e.target.value)}/></Field><Field label="Toleransi pemeriksaan (m)"><input type="number" required min="0.001" step="any" value={tolerance} onChange={e=>setTolerance(e.target.value)}/></Field></div><Field label="Matriks transformasi 4 × 4"><textarea className="mono" rows={4} required value={matrix} onChange={e=>setMatrix(e.target.value)}/></Field><label className="checkbox-label"><input type="checkbox" checked={applied} onChange={e=>setApplied(e.target.checked)}/>Koordinat berkas sudah ditransformasi saat diekspor</label><Field label="Pasangan titik kontrol (minimal 3)" hint="Satu pasangan per baris: X Y Z referensiX referensiY referensiZ, dalam meter."><textarea className="mono" rows={4} required value={controls} onChange={e=>setControls(e.target.value)}/></Field><Field label="Checkpoint independen (opsional)" hint="Format sama; titik ini tidak digunakan untuk menentukan transformasi."><textarea className="mono" rows={2} value={checkpoints} onChange={e=>setCheckpoints(e.target.value)}/></Field><Field label="Alasan, sumber kontrol, dan catatan kualitas"><textarea required rows={2} value={reason} onChange={e=>setReason(e.target.value)}/></Field><ErrorNote message={error}/><div className="modal-actions"><button type="button" className="button secondary" onClick={onClose}>Batal</button><button className="button primary" disabled={busy}>Periksa & simpan registrasi</button></div></form></Modal>
+function ScanUpload({
+  site,
+  survey,
+  onClose,
+  onSaved,
+}: {
+  site: Site;
+  survey: Survey;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [name, setName] = useState("");
+  const [state, setState] = useState("local");
+  const [crs, setCrs] = useState("EPSG:32749");
+  const [units, setUnits] = useState("m");
+  const [acquisition, setAcquisition] = useState("unknown");
+  const [vertical, setVertical] = useState("unknown");
+  const [device, setDevice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  function handleFileSelect(selected: File | null) {
+    setError("");
+    if (selected && selected.size > MAX_LIDAR_BYTES) {
+      setFile(null);
+      setError(
+        `Ukuran berkas (${formatFileSize(
+          selected.size
+        )}) melebihi batas maksimal 3 GB (3.072 MB).`
+      );
+      return;
+    }
+    setFile(selected);
+    if (selected && !name) {
+      setName(selected.name.replace(/\.[^.]+$/, ""));
+    }
+  }
+
+  async function save() {
+    if (!file) return;
+    if (file.size > MAX_LIDAR_BYTES) {
+      setError("Ukuran berkas melebihi batas maksimal 3 GB.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const f = new FormData();
+    const acquiredAt =
+      survey.acquired_at || new Date().toISOString().slice(0, 10);
+
+    Object.entries({
+      site_id: site.id,
+      survey_id: survey.id,
+      name: name.trim() || file.name.replace(/\.[^.]+$/, ""),
+      coordinate_state: state,
+      crs: state === "referenced" ? crs.trim() : "",
+      units,
+      acquisition_type: acquisition,
+      vertical_reference: vertical.trim() || "unknown",
+      device: device.trim() || "unknown",
+      acquired_at: acquiredAt,
+    }).forEach(([k, v]) => f.append(k, v));
+    f.append("file", file);
+
+    try {
+      await post("/scans", f);
+      onSaved();
+    } catch (e: any) {
+      setError(e.message || "Gagal mengunggah berkas pemindaian.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Impor pemindaian LiDAR"
+      subtitle={`${site.name} · ${survey.name} · Maksimal 3 GB`}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className="upload-zone compact">
+          <Upload size={24} style={{ color: DARK_GREEN }} />
+          <strong>
+            {file
+              ? `${file.name} (${formatFileSize(file.size)})`
+              : "Pilih berkas LAS, LAZ, atau XYZ CSV (maks. 3 GB)"}
+          </strong>
+          <span>CSV: kolom x, y, z; red, green, blue opsional</span>
+          <input
+            required
+            type="file"
+            accept=".las,.laz,.csv,.xyz,.txt"
+            onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+          />
+        </label>
+
+        <Field label="Nama pemindaian">
+          <input
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Contoh: Blok Utara TLS 2026"
+          />
+        </Field>
+
+        <div className="form-grid">
+          <Field label="Jenis akuisisi">
+            <select
+              value={acquisition}
+              onChange={(e) => setAcquisition(e.target.value)}
+            >
+              {[
+                ["unknown", "Belum ditentukan"],
+                ["aerial", "UAV / udara"],
+                ["ground", "Terestrial (TLS)"],
+                ["mobile", "Handheld / mobile"],
+              ].map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Satuan koordinat">
+            <select value={units} onChange={(e) => setUnits(e.target.value)}>
+              {["m", "cm", "mm", "ft", "us-ft"].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+
+        <Field label="Posisi pemindaian">
+          <select value={state} onChange={(e) => setState(e.target.value)}>
+            <option value="local">
+              Koordinat lokal / belum direferensikan
+            </option>
+            <option value="referenced">Sudah dalam koordinat peta</option>
+          </select>
+        </Field>
+
+        {state === "referenced" && (
+          <Field label="CRS proyeksi">
+            <input
+              required
+              value={crs}
+              onChange={(e) => setCrs(e.target.value)}
+              placeholder="EPSG:32749"
+            />
+          </Field>
+        )}
+
+        <div className="form-grid">
+          <Field label="Referensi vertikal">
+            <input
+              required
+              value={vertical}
+              onChange={(e) => setVertical(e.target.value)}
+              placeholder="Datum elevasi / unknown"
+            />
+          </Field>
+
+          <Field label="Perangkat">
+            <input
+              value={device}
+              onChange={(e) => setDevice(e.target.value)}
+              placeholder="Contoh: DJI Zenmuse L2 / Faro"
+            />
+          </Field>
+        </div>
+
+        {state === "local" && (
+          <div className="info-note">
+            Scan dapat langsung diperiksa dalam penampil 3D. Penempatan di peta
+            menunggu registrasi koordinat.
+          </div>
+        )}
+
+        <ErrorNote message={error} />
+
+        <div className="modal-actions">
+          <button
+            className="button secondary"
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Batal
+          </button>
+          <button className="button primary" disabled={busy || !file}>
+            {busy ? "Mengunggah & memproses…" : "Impor pemindaian"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+const IDENTITY_MATRIX = "1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1";
+
+function RegistrationModal({
+  scan,
+  user,
+  onClose,
+  onSaved,
+}: {
+  scan: Scan;
+  user: User;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [crs, setCrs] = useState(scan.crs || "EPSG:32749");
+  const [matrix, setMatrix] = useState(IDENTITY_MATRIX);
+  const [applied, setApplied] = useState(
+    scan.coordinate_state === "referenced"
+  );
+  const [controls, setControls] = useState("");
+  const [checkpoints, setCheckpoints] = useState("");
+  const [reason, setReason] = useState("");
+  const [tolerance, setTolerance] = useState("0.1");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  function pairs(value: string) {
+    const lines = value
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return lines.map((line, i) => {
+      const v = line.split(/[,\s]+/).map(Number);
+      if (v.length !== 6 || v.some((x) => !Number.isFinite(x))) {
+        throw new Error(
+          `Baris pasangan ke-${
+            i + 1
+          }: masukkan enam angka X Y Z referensiX referensiY referensiZ.`
+        );
+      }
+      return {
+        label: `P${i + 1}`,
+        source: v.slice(0, 3),
+        target: v.slice(3, 6),
+      };
+    });
+  }
+
+  async function save() {
+    setError("");
+    setBusy(true);
+    try {
+      const m = matrix
+        .trim()
+        .split(/[,\s]+/)
+        .map(Number);
+      if (m.length !== 16 || m.some((x) => !Number.isFinite(x))) {
+        throw new Error("Matriks transformasi harus memuat 16 angka (4 × 4).");
+      }
+
+      const parsedControls = pairs(controls);
+      if (parsedControls.length < 3) {
+        throw new Error(
+          "Masukkan minimal 3 pasangan titik kontrol untuk validasi registrasi."
+        );
+      }
+
+      await post(`/scans/${scan.id}/registrations`, {
+        expected_version: scan.registration_version || 0,
+        target_crs: crs.trim(),
+        matrix: m,
+        already_applied: applied,
+        source_frame: scan.crs || "original local metric frame",
+        target_frame: crs.trim(),
+        controls: parsedControls,
+        checkpoints: pairs(checkpoints),
+        tolerance_m: Number(tolerance),
+        global_shift: [0, 0, 0],
+        global_scale: 1,
+        scale_reason: "",
+        software: "CloudCompare",
+        operator: user.name || user.email || "PRIME SteP reviewer",
+        reason: reason.trim(),
+        vertical_reference: "As documented in source scan",
+      });
+      onSaved();
+    } catch (e: any) {
+      setError(e.message || "Gagal menyimpan versi registrasi.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Catat registrasi CloudCompare"
+      subtitle={`${scan.name} · berkas sumber asli tetap tersimpan`}
+      wide
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <div className="form-grid">
+          <Field label="CRS target">
+            <input
+              required
+              value={crs}
+              onChange={(e) => setCrs(e.target.value)}
+              placeholder="EPSG:32749"
+            />
+          </Field>
+          <Field label="Toleransi pemeriksaan (m)">
+            <input
+              type="number"
+              required
+              min="0.001"
+              step="any"
+              value={tolerance}
+              onChange={(e) => setTolerance(e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <Field label="Matriks transformasi 4 × 4">
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <textarea
+              className="mono"
+              rows={4}
+              required
+              value={matrix}
+              onChange={(e) => setMatrix(e.target.value)}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => setMatrix(IDENTITY_MATRIX)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  padding: "3px 8px",
+                  borderRadius: 6,
+                  border: `1px solid ${BORDER_GRAY}`,
+                  background: "#f8f9fa",
+                  color: "#495057",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                <RotateCcw size={11.5} /> Reset matriks identitas
+              </button>
+            </div>
+          </div>
+        </Field>
+
+        <label className="checkbox-label">
+          <input
+            type="checkbox"
+            checked={applied}
+            onChange={(e) => setApplied(e.target.checked)}
+          />
+          Koordinat berkas sudah ditransformasi saat diekspor
+        </label>
+
+        <Field
+          label="Pasangan titik kontrol (minimal 3)"
+          hint="Satu pasangan per baris: X Y Z referensiX referensiY referensiZ, dalam satuan meter."
+        >
+          <textarea
+            className="mono"
+            rows={4}
+            required
+            value={controls}
+            onChange={(e) => setControls(e.target.value)}
+            placeholder="10.25 24.80 1.12 432110.25 9145224.80 125.12"
+          />
+        </Field>
+
+        <Field
+          label="Checkpoint independen (opsional)"
+          hint="Format sama; titik ini digunakan untuk menguji akurasi tanpa memengaruhi transformasi."
+        >
+          <textarea
+            className="mono"
+            rows={2}
+            value={checkpoints}
+            onChange={(e) => setCheckpoints(e.target.value)}
+          />
+        </Field>
+
+        <Field label="Alasan, sumber kontrol, dan catatan kualitas">
+          <textarea
+            required
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Contoh: Registrasi GCP GNSS RTK (RMSE 0.04 m) menggunakan CloudCompare v2.13"
+          />
+        </Field>
+
+        <ErrorNote message={error} />
+
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            Batal
+          </button>
+          <button className="button primary" disabled={busy}>
+            {busy ? "Memeriksa & menyimpan…" : "Periksa & simpan registrasi"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
 }

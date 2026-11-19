@@ -2,6 +2,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import secrets
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
@@ -190,8 +191,6 @@ def surveys(site_id: str, user: User = Depends(current_user), db: Session = Depe
 def add_survey(data: SurveyInput, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     ensure_site_access(db, user, data.site_id)
     values = data.model_dump(mode="json")
-    # Empty string is the existing on-disk representation of an unknown date.
-    # Never substitute upload time or the current date for acquisition evidence.
     values["acquired_at"] = values["acquired_at"] or ""
     survey = Survey(**values)
     db.add(survey)
@@ -251,7 +250,6 @@ def trees(site_id: str, survey_id: str | None = None, q: str = "", condition: st
                 raise ValueError()
         except ValueError:
             raise HTTPException(422, "bbox must be west,south,east,north in WGS84")
-        # Dated geometry is filtered after applying its revision; current identities use the spatial index.
         if not survey_id:
             if db.bind.dialect.name == "postgresql":
                 query = query.where(text("ST_Intersects(trees.geom, ST_MakeEnvelope(:west,:south,:east,:north,4326))")).params(west=bounds[0], south=bounds[1], east=bounds[2], north=bounds[3])
@@ -484,12 +482,115 @@ def add_layer(data: LayerInput, user: User = Depends(require_editor), db: Sessio
     return serialize(layer)
 
 
+CSV_HEADER_ALIASES = {
+    "tag": "tag",
+    "kode_pohon": "tag",
+    "no_pohon": "tag",
+    "id_pohon": "tag",
+    "tree_id": "tag",
+    "kode": "tag",
+    "nomor_pohon": "tag",
+    "species": "species",
+    "spesies": "species",
+    "jenis": "species",
+    "nama_jenis": "species",
+    "nama_ilmiah": "species",
+    "jenis_pohon": "species",
+    "plot": "plot",
+    "kode_plot": "plot",
+    "petak": "plot",
+    "plot_id": "plot",
+    "longitude": "longitude",
+    "lon": "longitude",
+    "lng": "longitude",
+    "long": "longitude",
+    "bujur": "longitude",
+    "x": "longitude",
+    "latitude": "latitude",
+    "lat": "latitude",
+    "lintang": "latitude",
+    "y": "latitude",
+    "dbh_cm": "dbh_cm",
+    "dbh": "dbh_cm",
+    "diameter": "dbh_cm",
+    "diameter_cm": "dbh_cm",
+    "height_m": "height_m",
+    "height": "height_m",
+    "tinggi": "height_m",
+    "tinggi_m": "height_m",
+    "condition": "condition",
+    "kondisi": "condition",
+    "status": "condition",
+    "observed_at": "observed_at",
+    "tanggal": "observed_at",
+    "date": "observed_at",
+    "tanggal_survei": "observed_at",
+    "notes": "notes",
+    "catatan": "notes",
+    "keterangan": "notes",
+    "location_source": "location_source",
+    "position_accuracy_m": "position_accuracy_m",
+    "akurasi_m": "position_accuracy_m",
+    "measurement_method": "measurement_method",
+    "metode": "measurement_method",
+    "missing_reason": "missing_reason",
+    "alasan_kosong": "missing_reason",
+}
+
+CARBON_METRIC_ALIASES = {
+    "carbon_kg",
+    "carbon",
+    "karbon",
+    "stok_karbon",
+    "carbon_stock",
+    "carbon_stock_kg",
+    "biomassa",
+    "biomassa_kg",
+    "agb",
+    "agb_kg",
+    "co2e",
+    "co2e_kg",
+    "wood_density",
+    "kerapatan_kayu",
+}
+
+CONDITION_ALIASES = {
+    "hidup": "alive",
+    "alive": "alive",
+    "rusak": "damaged",
+    "damaged": "damaged",
+    "mati": "dead",
+    "dead": "dead",
+    "tidak_teramati": "not_observed",
+    "not_observed": "not_observed",
+}
+
+DECIMAL_COMMA_RE = re.compile(r"^-?\d+,\d+$")
+NUMERIC_FIELDS = {"longitude", "latitude", "dbh_cm", "height_m", "position_accuracy_m"}
+
+
+def _norm_col_key(raw: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (raw or "").strip().lower()).strip("_")
+
+
 def import_summary(batch):
     return {"id": batch.id, "filename": batch.filename, "valid_rows": len(batch.rows), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "result": batch.result}
 
 
 @router.post("/imports/preview")
-async def import_preview(file: UploadFile = File(...), site_id: str = Form(...), survey_id: str = Form(...), user: User = Depends(require_editor), db: Session = Depends(get_db)):
+async def import_preview(
+    file: UploadFile = File(...),
+    site_id_form: str | None = Form(None, alias="site_id"),
+    survey_id_form: str | None = Form(None, alias="survey_id"),
+    site_id_query: str | None = Query(None, alias="site_id"),
+    survey_id_query: str | None = Query(None, alias="survey_id"),
+    user: User = Depends(require_editor),
+    db: Session = Depends(get_db),
+):
+    site_id = site_id_form or site_id_query
+    survey_id = survey_id_form or survey_id_query
+    if not site_id or not survey_id:
+        raise HTTPException(422, "Parameter site_id dan survey_id wajib dikirim.")
     get_survey(db, user, survey_id, site_id)
     content = await file.read(20 * 1024 * 1024 + 1)
     if not content or len(content) > 20 * 1024 * 1024:
@@ -518,9 +619,15 @@ async def import_preview(file: UploadFile = File(...), site_id: str = Form(...),
                     row["longitude"], row["latitude"] = coordinates[:2]
                 raw_rows.append(row)
         else:
-            reader = csv.DictReader(io.StringIO(source))
-            if not reader.fieldnames or not {"tag", "longitude", "latitude"}.issubset(reader.fieldnames):
-                raise ValueError("CSV requires tag,longitude,latitude columns")
+            first_line = source.splitlines()[0] if source.splitlines() else ""
+            delimiter = max((";", ",", "\t"), key=first_line.count)
+            reader = csv.DictReader(io.StringIO(source), delimiter=delimiter)
+            if not reader.fieldnames:
+                raise ValueError("Berkas CSV kosong atau tidak memiliki baris header.")
+            mapped_headers = {_norm_col_key(h) for h in reader.fieldnames if h}
+            canonical_headers = {CSV_HEADER_ALIASES.get(k, k) for k in mapped_headers}
+            if not {"longitude", "latitude"}.issubset(canonical_headers):
+                raise ValueError(f"Kolom koordinat longitude/latitude (atau bujur/lintang) tidak ditemukan. Header terbaca: {reader.fieldnames}")
             raw_rows = list(reader)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as error:
         raise HTTPException(422, f"Unable to read inventory: {error}")
@@ -531,27 +638,83 @@ async def import_preview(file: UploadFile = File(...), site_id: str = Form(...),
     tree_fields = set(TreeInput.model_fields) - {"site_id", "survey_id", "crown_geojson"}
     observation_fields = set(ObservationInput.model_fields) - {"survey_id"}
     survey = db.get(Survey, survey_id)
+    default_date = (survey.acquired_at if survey and survey.acquired_at else "") or date.today().isoformat()
+
     for index, raw in enumerate(raw_rows, start=2):
         try:
             if "_error" in raw:
                 raise ValueError(raw["_error"])
-            clean = {key: value for key, value in raw.items() if value is not None and value != ""}
+            if not any(str(v or "").strip() for v in raw.values()):
+                continue
+
+            clean = {}
+            carbon_extras = {}
+            fallback_no = ""
+            for raw_k, raw_v in raw.items():
+                if raw_k is None:
+                    continue
+                val = str(raw_v).strip() if raw_v is not None else ""
+                if not val:
+                    continue
+                norm_k = _norm_col_key(raw_k)
+                if norm_k in {"no", "nomor", "id", "index"}:
+                    fallback_no = val
+                    continue
+                if norm_k in CARBON_METRIC_ALIASES:
+                    num_str = val.replace(",", ".") if DECIMAL_COMMA_RE.match(val) else val
+                    try:
+                        carbon_extras[norm_k] = float(num_str)
+                    except ValueError:
+                        carbon_extras[norm_k] = val
+                    continue
+                canonical_k = CSV_HEADER_ALIASES.get(norm_k, norm_k)
+                if canonical_k in NUMERIC_FIELDS and DECIMAL_COMMA_RE.match(val):
+                    val = val.replace(",", ".")
+                if canonical_k == "condition":
+                    val = CONDITION_ALIASES.get(_norm_col_key(val), val.lower())
+                clean[canonical_k] = val
+
+            if not clean.get("tag"):
+                candidate_tag = fallback_no if (fallback_no and not fallback_no.isdigit()) else f"P-{index - 1:03d}"
+                suffix = 2
+                base_tag = candidate_tag
+                while candidate_tag in seen or candidate_tag in existing_tags:
+                    candidate_tag = f"{base_tag}-{suffix}"
+                    suffix += 1
+                clean["tag"] = candidate_tag
+
+            clean.setdefault("species", "Belum teridentifikasi")
+
+            if carbon_extras:
+                extra_summary = ", ".join(f"{k}={v}" for k, v in carbon_extras.items())
+                clean["notes"] = f"{clean['notes']} | {extra_summary}" if clean.get("notes") else extra_summary
+
             unknown = set(clean) - tree_fields - observation_fields
             if unknown:
                 raise ValueError("Unrecognized columns: " + ", ".join(sorted(str(k) for k in unknown)))
+
             tree_data = TreeInput(site_id=site_id, survey_id=survey_id, **{key: value for key, value in clean.items() if key in tree_fields})
             if tree_data.tag in seen:
                 raise ValueError(f"Duplicate tag {tree_data.tag} within this import")
             seen.add(tree_data.tag)
             if tree_data.tag in existing_tags:
                 raise ValueError(f"Tag {tree_data.tag} already exists; use observation correction for existing trees")
-            has_observation = bool(set(clean).intersection(observation_fields - {"notes"}))
+
+            has_observation = bool(set(clean).intersection(observation_fields - {"notes"})) or bool(carbon_extras)
             observation_data = None
             if has_observation:
                 observed = {key: value for key, value in clean.items() if key in observation_fields}
-                observed.setdefault("observed_at", survey.acquired_at)
+                if not observed.get("observed_at"):
+                    observed["observed_at"] = default_date
                 observation_data = ObservationInput(survey_id=survey_id, **observed).model_dump(mode="json")
-            rows.append({"row": index, "tree": tree_data.model_dump(mode="json"), "observation": observation_data})
+
+            carbon_val = next((carbon_extras[k] for k in ("carbon_kg", "carbon", "karbon", "stok_karbon", "carbon_stock", "carbon_stock_kg") if isinstance(carbon_extras.get(k), (int, float))), None)
+            rows.append({
+                "row": index,
+                "tree": tree_data.model_dump(mode="json"),
+                "observation": observation_data,
+                "carbon_kg": carbon_val,
+            })
         except (ValidationError, ValueError, TypeError) as error:
             errors.append({"row": index, "tag": str(raw.get("tag", "")), "message": str(error)[:2000]})
     batch = ImportBatch(site_id=site_id, survey_id=survey_id, filename=Path((file.filename or "inventory.csv").replace("\\", "/")).name[:240], sha256=sha, rows=rows, errors=errors, created_by=user.id)

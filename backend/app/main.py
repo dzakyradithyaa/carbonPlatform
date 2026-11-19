@@ -12,7 +12,8 @@ from .db import ASSET_DIR, SessionLocal, engine
 from .migrate import migrate
 from .seed import seed
 
-DEMO_MODE=os.environ.get('DEMO_SEED','true').lower()=='true'
+# Demo fixtures are opt-in. Real administration work must start with an empty/real database.
+DEMO_MODE=os.environ.get('DEMO_SEED','false').lower()=='true'
 
 @asynccontextmanager
 async def lifespan(app):
