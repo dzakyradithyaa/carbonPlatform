@@ -29,6 +29,7 @@ import { Badge, Empty, ErrorNote, Spinner } from "./UI";
 import MapRightPanel, { layerKey } from "./MapRightPanel";
 import DataImportModal from "./DataImportModal";
 import { t } from "../theme";
+import { isLite } from "../utils/netProfile";
 import {
   DARK_GREEN,
   DARK_GREEN_HOVER,
@@ -123,6 +124,32 @@ function getAuthHeaders(): Record<string, string> {
     if (val) return { Authorization: `Bearer ${val}` };
   }
   return {};
+}
+
+// ⚠️ SESUAIKAN dengan route DELETE di backend Anda.
+const DELETE_ENDPOINTS = {
+  multispectral: (surveyId: string, layer: any) =>
+    layer?.id
+      ? `/api/layers/${encodeURIComponent(layer.id)}`
+      : `/api/surveys/${encodeURIComponent(surveyId)}/multispectral`,
+  scan: (scan: any) => `/api/scans/${encodeURIComponent(scan.id)}`,
+};
+
+async function apiDelete(url: string) {
+  const res = await fetch(url, {
+    method: "DELETE",
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      detail = (await res.json())?.detail || "";
+    } catch {
+      /* bukan JSON */
+    }
+    throw new Error(detail || `Gagal menghapus (HTTP ${res.status})`);
+  }
 }
 
 function Metric({
@@ -1173,7 +1200,21 @@ export function MapToolbar(
 
 export default function MapPage(p: Props) {
   const isTablet = useIsCompact(900);
-  const isSmallMobile = useIsCompact(580);
+
+  // Ukuran area peta (bukan layar): panel kanan dan laci inventaris menyesuaikan
+  // lebar area peta, jadi saat split dengan LiDAR keduanya hanya ada di sisi peta.
+  const [paneEl, setPaneEl] = useState<HTMLDivElement | null>(null);
+  const [paneW, setPaneW] = useState(1000);
+  useEffect(() => {
+    if (!paneEl) return;
+    const update = () => setPaneW(paneEl.clientWidth || 1000);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(paneEl);
+    return () => ro.disconnect();
+  }, [paneEl]);
+  const paneNarrow = paneW < 760;
+  const paneSmall = paneW < 520;
 
   const review = p.page === "review";
   const isDemoContext = false;
@@ -1200,6 +1241,7 @@ export default function MapPage(p: Props) {
   const [multispectralFocusSeq, setMultispectralFocusSeq] = useState(0);
   const [msLayerKey, setMsLayerKey] = useState("");
   const justImportedTiffRef = useRef(false);
+  const msInitRef = useRef("");
   const refreshRef = useRef(p.refresh);
   refreshRef.current = p.refresh;
 
@@ -1242,7 +1284,13 @@ export default function MapPage(p: Props) {
                 p.surveyId
               )}/multispectral/tiles/{z}/{x}/{y}.png`,
           });
-          setShowMultispectral(true);
+          // Tampilkan otomatis hanya saat layer pertama kali muncul (bukan tiap refresh),
+          // dan jangan auto-muat di mode hemat data kecuali baru saja diunggah.
+          const initKey = `${p.surveyId}|${tileUrl || ""}`;
+          if (msInitRef.current !== initKey) {
+            msInitRef.current = initKey;
+            setShowMultispectral(!isLite() || justImportedTiffRef.current);
+          }
           if (justImportedTiffRef.current) {
             justImportedTiffRef.current = false;
             setMultispectralFocusSeq((n) => n + 1);
@@ -1294,6 +1342,32 @@ export default function MapPage(p: Props) {
     setMsLayerKey(key);
     setShowMultispectral(true);
     setMultispectralFocusSeq((n) => n + 1);
+  };
+
+  const deleteMsLayer = async (layer: any) => {
+    try {
+      await apiDelete(DELETE_ENDPOINTS.multispectral(p.surveyId, layer));
+      if (layerKey(layer) === layerKey(multispectral || {}))
+        setMultispectral(null);
+      if (layerKey(layer) === msLayerKey) setMsLayerKey("");
+      p.notify("Layer GeoTIFF dihapus");
+      p.setRefresh(p.refresh + 1);
+    } catch (err: any) {
+      p.notify(err?.message || "Gagal menghapus layer");
+      throw err;
+    }
+  };
+
+  const deleteScan = async (scan: any) => {
+    try {
+      await apiDelete(DELETE_ENDPOINTS.scan(scan));
+      if (scan.id === p.scanId) p.setScanId("");
+      p.notify("Scan LiDAR dihapus");
+      p.setRefresh(p.refresh + 1);
+    } catch (err: any) {
+      p.notify(err?.message || "Gagal menghapus scan");
+      throw err;
+    }
   };
 
   const inventory = useMemo(
@@ -1455,345 +1529,413 @@ export default function MapPage(p: Props) {
           </Suspense>
         </div>
 
-        {/* Panel kanan: Detail pohon + Data layer multispektral */}
-        {!isDemoContext && (
-          <MapRightPanel
-            site={p.site}
-            survey={p.survey}
-            surveys={p.surveys}
-            user={p.user}
-            trees={trees}
-            carbonValues={p.carbonValues}
-            selectedTree={p.selectedTree}
-            refresh={p.refresh}
-            isTableExpanded={isTableExpanded}
-            isSmallMobile={isSmallMobile}
-            msLayers={msLayers}
-            activeLayerKey={activeMs ? layerKey(activeMs) : ""}
-            showLayer={showMultispectral}
-            opacity={multispectralOpacity}
-            onSelectLayer={selectMsLayer}
-            onToggleLayer={setShowMultispectral}
-            onOpacity={setMultispectralOpacity}
-            onClearTree={() => p.setSelectedId(null)}
-            onEdit={(tree) => p.setDialog({ type: "tree", tree })}
-            onSaved={() => p.setRefresh(p.refresh + 1)}
-            onInspect={() => p.setMode("3d")}
-            notify={p.notify}
-          />
-        )}
-
-        {/* Laci Tabel Inventaris Bawah (Terpusat & Ringkas, Tidak Full Width) */}
-        <div
-          style={{
-            position: "absolute",
-            left: "50%",
-            transform: "translateX(-50%)",
-            bottom: 0,
-            width: isTableExpanded
-              ? isTablet
-                ? "calc(100% - 24px)"
-                : "min(760px, calc(100% - 460px))"
-              : "auto",
-            minWidth: isTableExpanded
-              ? isTablet
-                ? undefined
-                : 460
-              : isSmallMobile
-              ? 200
-              : 270,
-            maxWidth: "calc(100% - 24px)",
-            height: isTableExpanded ? (isSmallMobile ? "60%" : "46%") : 36,
-            background: "#ffffff",
-            border: "1px solid #dfe3e7",
-            borderBottom: 0,
-            borderRadius: "9px 9px 0 0",
-            boxShadow: "0 -4px 18px rgba(25, 25, 25, 0.1)",
-            display: "flex",
-            flexDirection: "column",
-            zIndex: 11,
-            transition: "height 0.22s ease, width 0.22s ease",
-          }}
-        >
+        {/*
+          Overlay yang ukurannya sama dengan area peta. Panel kanan dan laci inventaris
+          berada di dalamnya, sehingga saat mode split keduanya hanya menutupi sisi peta
+          (tidak menutupi tampilan LiDAR). Pada mode 3D penuh tidak ada area peta,
+          jadi overlay tidak dirender.
+        */}
+        {p.mode !== "3d" && (
           <div
-            role="button"
-            tabIndex={0}
-            aria-expanded={isTableExpanded}
-            onPointerDown={(e) => {
-              drawerDragStart.current = e.clientY;
-              suppressDrawerClick.current = false;
-            }}
-            onPointerMove={(e) => {
-              if (drawerDragStart.current === null) return;
-              const delta = drawerDragStart.current - e.clientY;
-              if (Math.abs(delta) > 16) {
-                suppressDrawerClick.current = true;
-                const next = delta > 0;
-                setDrawerOpen(next);
-                p.setShowTable(next);
-                drawerDragStart.current = null;
-              }
-            }}
-            onPointerUp={() => {
-              drawerDragStart.current = null;
-            }}
-            onClick={() => {
-              if (suppressDrawerClick.current) {
-                suppressDrawerClick.current = false;
-                return;
-              }
-              toggleDrawer();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                toggleDrawer();
-              }
-            }}
-            onMouseEnter={() => setDrawerHandleHover(true)}
-            onMouseLeave={() => setDrawerHandleHover(false)}
             style={{
-              height: 36,
-              flex: "none",
+              position: "absolute",
+              inset: 0,
               display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              padding: "0 12px",
-              background: drawerHandleHover ? "#f4f6f5" : "#ffffff",
-              borderBottom: isTableExpanded ? "1px solid #eceff2" : "none",
-              borderRadius: "9px 9px 0 0",
-              cursor: "pointer",
-              userSelect: "none",
-              whiteSpace: "nowrap",
+              flexDirection: isTablet && split ? "column" : "row",
+              pointerEvents: "none",
+              zIndex: 11,
             }}
           >
             <div
-              style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
-            >
-              <span
-                style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: "#191919",
-                }}
-              >
-                {review ? "Antrean tinjauan" : "Inventaris pohon"}
-              </span>
-              <span
-                style={{
-                  padding: "1px 8px",
-                  borderRadius: 99,
-                  background: DARK_GREEN_SOFT,
-                  color: DARK_GREEN,
-                  fontSize: 11,
-                  fontWeight: 700,
-                }}
-              >
-                {inventory.length}
-              </span>
-              {isTableExpanded && !isSmallMobile && (
-                <span style={{ fontSize: 11.5, color: "#68717a" }}>
-                  · {observedCount.toLocaleString("id-ID")} teramati
-                </span>
-              )}
-            </div>
-
-            <span
+              ref={setPaneEl}
               style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                fontSize: 11.5,
-                fontWeight: 600,
-                color: "#525b64",
-              }}
-            >
-              {isTableExpanded && !isSmallMobile && <span>Tutup</span>}
-              {isTableExpanded ? (
-                <ChevronDown size={15} />
-              ) : (
-                <ChevronUp size={15} />
-              )}
-            </span>
-          </div>
-
-          {isTableExpanded && (
-            <div
-              style={{
-                flex: 1,
+                position: "relative",
+                // Saat split: tepat 50% (tanpa flex-grow) supaya hanya menutupi sisi peta.
+                // Dengan flex-grow, satu-satunya anak overlay ini melebar penuh.
+                flex: split ? "0 0 50%" : "1 1 100%",
+                minWidth: 0,
                 minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
+                pointerEvents: "none",
               }}
             >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  padding: "8px 12px",
-                  borderBottom: "1px solid #eceff2",
-                  background: "#fafbfb",
-                  flex: "none",
-                }}
-              >
-                <div style={{ flex: "0 1 260px", minWidth: 0 }}>
-                  <SearchField
-                    value={drawerSearch}
-                    onChange={setDrawerSearch}
-                    placeholder="Filter tag, spesies, atau plot…"
+              <div style={{ display: "contents", pointerEvents: "auto" }}>
+                {/* Panel kanan: Detail pohon + Data layer multispektral */}
+                {!isDemoContext && (
+                  <MapRightPanel
+                    site={p.site}
+                    survey={p.survey}
+                    surveys={p.surveys}
+                    user={p.user}
+                    trees={trees}
+                    carbonValues={p.carbonValues}
+                    selectedTree={p.selectedTree}
+                    refresh={p.refresh}
+                    isTableExpanded={isTableExpanded}
+                    isSmallMobile={paneSmall}
+                    msLayers={msLayers}
+                    activeLayerKey={activeMs ? layerKey(activeMs) : ""}
+                    showLayer={showMultispectral}
+                    opacity={multispectralOpacity}
+                    scans={scans.filter(
+                      (scan) => scan.survey_id === p.surveyId
+                    )}
+                    activeScanId={activeScanId}
+                    canEdit={p.canEdit}
+                    onSelectScan={p.setScanId}
+                    onDeleteLayer={deleteMsLayer}
+                    onDeleteScan={deleteScan}
+                    onSelectLayer={selectMsLayer}
+                    onToggleLayer={setShowMultispectral}
+                    onOpacity={setMultispectralOpacity}
+                    onClearTree={() => p.setSelectedId(null)}
+                    onEdit={(tree) => p.setDialog({ type: "tree", tree })}
+                    onSaved={() => p.setRefresh(p.refresh + 1)}
+                    onInspect={() => p.setMode("3d")}
+                    notify={p.notify}
                   />
-                </div>
+                )}
 
-                {p.survey && (
-                  <a
-                    href={`/api/exports/trees?${query({
-                      site_id: p.site.id,
-                      survey_id: p.surveyId,
-                      format: "csv",
-                    })}`}
-                    onMouseEnter={() => setExportHovered(true)}
-                    onMouseLeave={() => setExportHovered(false)}
+                {/* Laci Tabel Inventaris Bawah (terpusat di area peta) */}
+                <div
+                  style={{
+                    position: "absolute",
+                    left: "50%",
+                    transform: "translateX(-50%)",
+                    bottom: 0,
+                    width: isTableExpanded
+                      ? paneNarrow
+                        ? "calc(100% - 24px)"
+                        : "min(760px, calc(100% - 460px))"
+                      : "auto",
+                    minWidth: isTableExpanded
+                      ? paneNarrow
+                        ? undefined
+                        : 460
+                      : paneSmall
+                      ? 200
+                      : 270,
+                    maxWidth: "calc(100% - 24px)",
+                    height: isTableExpanded ? (paneSmall ? "60%" : "46%") : 36,
+                    background: "#ffffff",
+                    border: "1px solid #dfe3e7",
+                    borderBottom: 0,
+                    borderRadius: "9px 9px 0 0",
+                    boxShadow: "0 -4px 18px rgba(25, 25, 25, 0.1)",
+                    display: "flex",
+                    flexDirection: "column",
+                    zIndex: 11,
+                    transition: "height 0.22s ease, width 0.22s ease",
+                  }}
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isTableExpanded}
+                    onPointerDown={(e) => {
+                      drawerDragStart.current = e.clientY;
+                      suppressDrawerClick.current = false;
+                    }}
+                    onPointerMove={(e) => {
+                      if (drawerDragStart.current === null) return;
+                      const delta = drawerDragStart.current - e.clientY;
+                      if (Math.abs(delta) > 16) {
+                        suppressDrawerClick.current = true;
+                        const next = delta > 0;
+                        setDrawerOpen(next);
+                        p.setShowTable(next);
+                        drawerDragStart.current = null;
+                      }
+                    }}
+                    onPointerUp={() => {
+                      drawerDragStart.current = null;
+                    }}
+                    onClick={() => {
+                      if (suppressDrawerClick.current) {
+                        suppressDrawerClick.current = false;
+                        return;
+                      }
+                      toggleDrawer();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleDrawer();
+                      }
+                    }}
+                    onMouseEnter={() => setDrawerHandleHover(true)}
+                    onMouseLeave={() => setDrawerHandleHover(false)}
                     style={{
-                      height: 34,
-                      display: "inline-flex",
+                      height: 36,
+                      flex: "none",
+                      display: "flex",
                       alignItems: "center",
-                      gap: 6,
+                      justifyContent: "space-between",
+                      gap: 12,
                       padding: "0 12px",
-                      borderRadius: 7,
-                      border: `1px solid ${
-                        exportHovered ? DARK_GREEN : "#d5dbe0"
-                      }`,
-                      background: exportHovered ? DARK_GREEN_TINT : "#ffffff",
-                      color: exportHovered ? DARK_GREEN : "#252b31",
-                      textDecoration: "none",
-                      fontSize: 12,
-                      fontWeight: 600,
+                      background: drawerHandleHover ? "#f4f6f5" : "#ffffff",
+                      borderBottom: isTableExpanded
+                        ? "1px solid #eceff2"
+                        : "none",
+                      borderRadius: "9px 9px 0 0",
+                      cursor: "pointer",
+                      userSelect: "none",
                       whiteSpace: "nowrap",
                     }}
                   >
-                    <Download size={14} />
-                    <span>Ekspor CSV</span>
-                  </a>
-                )}
-              </div>
+                    <div
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: "#191919",
+                        }}
+                      >
+                        {review ? "Antrean tinjauan" : "Inventaris pohon"}
+                      </span>
+                      <span
+                        style={{
+                          padding: "1px 8px",
+                          borderRadius: 99,
+                          background: DARK_GREEN_SOFT,
+                          color: DARK_GREEN,
+                          fontSize: 11,
+                          fontWeight: 700,
+                        }}
+                      >
+                        {inventory.length}
+                      </span>
+                      {isTableExpanded && !paneSmall && (
+                        <span style={{ fontSize: 11.5, color: "#68717a" }}>
+                          · {observedCount.toLocaleString("id-ID")} teramati
+                        </span>
+                      )}
+                    </div>
 
-              <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
-                {inventory.length > 0 ? (
-                  <table
-                    style={{
-                      width: "100%",
-                      borderCollapse: "collapse",
-                    }}
-                  >
-                    <thead>
-                      <tr>
-                        <th style={th}>Tag</th>
-                        <th style={th}>Spesies</th>
-                        <th style={th}>Plot</th>
-                        <th style={th}>Kondisi</th>
-                        <th style={th}>DBH (cm)</th>
-                        <th style={th}>Tinggi (m)</th>
-                        <th style={th}>Karbon (kg)</th>
-                        <th style={th}>Status</th>
-                        <th style={th} />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {inventory.map((tree) => {
-                        const isSelected = tree.id === selectedId;
-                        const isRowHovered = hoveredRowId === tree.id;
-                        const cond =
-                          tree.condition ||
-                          tree.observation?.condition ||
-                          "unknown";
-                        const carbon = p.carbonValues[tree.id];
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: "#525b64",
+                      }}
+                    >
+                      {isTableExpanded && !paneSmall && <span>Tutup</span>}
+                      {isTableExpanded ? (
+                        <ChevronDown size={15} />
+                      ) : (
+                        <ChevronUp size={15} />
+                      )}
+                    </span>
+                  </div>
 
-                        return (
-                          <tr
-                            key={tree.id}
-                            onClick={() => p.selectTree(tree.id)}
-                            onMouseEnter={() => setHoveredRowId(tree.id)}
-                            onMouseLeave={() => setHoveredRowId(null)}
+                  {isTableExpanded && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        display: "flex",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          padding: "8px 12px",
+                          borderBottom: "1px solid #eceff2",
+                          background: "#fafbfb",
+                          flex: "none",
+                        }}
+                      >
+                        <div style={{ flex: "0 1 260px", minWidth: 0 }}>
+                          <SearchField
+                            value={drawerSearch}
+                            onChange={setDrawerSearch}
+                            placeholder="Filter tag, spesies, atau plot…"
+                          />
+                        </div>
+
+                        {p.survey && (
+                          <a
+                            href={`/api/exports/trees?${query({
+                              site_id: p.site.id,
+                              survey_id: p.surveyId,
+                              format: "csv",
+                            })}`}
+                            onMouseEnter={() => setExportHovered(true)}
+                            onMouseLeave={() => setExportHovered(false)}
                             style={{
-                              background: isSelected
+                              height: 34,
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "0 12px",
+                              borderRadius: 7,
+                              border: `1px solid ${
+                                exportHovered ? DARK_GREEN : "#d5dbe0"
+                              }`,
+                              background: exportHovered
                                 ? DARK_GREEN_TINT
-                                : isRowHovered
-                                ? "#f8faf9"
                                 : "#ffffff",
-                              cursor: "pointer",
+                              color: exportHovered ? DARK_GREEN : "#252b31",
+                              textDecoration: "none",
+                              fontSize: 12,
+                              fontWeight: 600,
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            <td style={{ ...td, fontWeight: 700 }}>
-                              {tree.tag}
-                            </td>
-                            <td style={{ ...td, fontStyle: "italic" }}>
-                              {tree.species || "—"}
-                            </td>
-                            <td style={td}>{tree.plot || "—"}</td>
-                            <td style={td}>{conditionLabels[cond] || cond}</td>
-                            <td style={td}>
-                              {tree.observation?.dbh_cm != null
-                                ? formatNumber(tree.observation.dbh_cm, 1)
-                                : "—"}
-                            </td>
-                            <td style={td}>
-                              {tree.observation?.height_m != null
-                                ? formatNumber(tree.observation.height_m, 1)
-                                : "—"}
-                            </td>
-                            <td style={td}>
-                              {carbon != null ? formatNumber(carbon, 1) : "—"}
-                            </td>
-                            <td style={td}>
-                              <Badge
-                                value={tree.observation?.status || "draft"}
-                              />
-                            </td>
-                            <td style={{ ...td, textAlign: "right" }}>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  p.selectTree(tree.id);
-                                }}
-                                onMouseEnter={() => setHoveredLinkId(tree.id)}
-                                onMouseLeave={() => setHoveredLinkId(null)}
-                                style={{
-                                  border: 0,
-                                  background: "transparent",
-                                  color:
-                                    hoveredLinkId === tree.id
-                                      ? DARK_GREEN_HOVER
-                                      : DARK_GREEN,
-                                  fontFamily: "inherit",
-                                  fontSize: 12,
-                                  fontWeight: 600,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                {isSelected ? "Terpilih" : "Lihat"}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                ) : (
-                  <div style={{ padding: 20 }}>
-                    <Empty title="Tidak ada pohon yang sesuai">
-                      Ubah kata kunci pencarian atau reset filter untuk melihat
-                      seluruh inventaris kawasan.
-                    </Empty>
-                  </div>
-                )}
+                            <Download size={14} />
+                            <span>Ekspor CSV</span>
+                          </a>
+                        )}
+                      </div>
+
+                      <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
+                        {inventory.length > 0 ? (
+                          <table
+                            style={{
+                              width: "100%",
+                              borderCollapse: "collapse",
+                            }}
+                          >
+                            <thead>
+                              <tr>
+                                <th style={th}>Tag</th>
+                                <th style={th}>Spesies</th>
+                                <th style={th}>Plot</th>
+                                <th style={th}>Kondisi</th>
+                                <th style={th}>DBH (cm)</th>
+                                <th style={th}>Tinggi (m)</th>
+                                <th style={th}>Karbon (kg)</th>
+                                <th style={th}>Status</th>
+                                <th style={th} />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {inventory.map((tree) => {
+                                const isSelected = tree.id === selectedId;
+                                const isRowHovered = hoveredRowId === tree.id;
+                                const cond =
+                                  tree.condition ||
+                                  tree.observation?.condition ||
+                                  "unknown";
+                                const carbon = p.carbonValues[tree.id];
+
+                                return (
+                                  <tr
+                                    key={tree.id}
+                                    onClick={() => p.selectTree(tree.id)}
+                                    onMouseEnter={() =>
+                                      setHoveredRowId(tree.id)
+                                    }
+                                    onMouseLeave={() => setHoveredRowId(null)}
+                                    style={{
+                                      background: isSelected
+                                        ? DARK_GREEN_TINT
+                                        : isRowHovered
+                                        ? "#f8faf9"
+                                        : "#ffffff",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    <td style={{ ...td, fontWeight: 700 }}>
+                                      {tree.tag}
+                                    </td>
+                                    <td style={{ ...td, fontStyle: "italic" }}>
+                                      {tree.species || "—"}
+                                    </td>
+                                    <td style={td}>{tree.plot || "—"}</td>
+                                    <td style={td}>
+                                      {conditionLabels[cond] || cond}
+                                    </td>
+                                    <td style={td}>
+                                      {tree.observation?.dbh_cm != null
+                                        ? formatNumber(
+                                            tree.observation.dbh_cm,
+                                            1
+                                          )
+                                        : "—"}
+                                    </td>
+                                    <td style={td}>
+                                      {tree.observation?.height_m != null
+                                        ? formatNumber(
+                                            tree.observation.height_m,
+                                            1
+                                          )
+                                        : "—"}
+                                    </td>
+                                    <td style={td}>
+                                      {carbon != null
+                                        ? formatNumber(carbon, 1)
+                                        : "—"}
+                                    </td>
+                                    <td style={td}>
+                                      <Badge
+                                        value={
+                                          tree.observation?.status || "draft"
+                                        }
+                                      />
+                                    </td>
+                                    <td style={{ ...td, textAlign: "right" }}>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          p.selectTree(tree.id);
+                                        }}
+                                        onMouseEnter={() =>
+                                          setHoveredLinkId(tree.id)
+                                        }
+                                        onMouseLeave={() =>
+                                          setHoveredLinkId(null)
+                                        }
+                                        style={{
+                                          border: 0,
+                                          background: "transparent",
+                                          color:
+                                            hoveredLinkId === tree.id
+                                              ? DARK_GREEN_HOVER
+                                              : DARK_GREEN,
+                                          fontFamily: "inherit",
+                                          fontSize: 12,
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        {isSelected ? "Terpilih" : "Lihat"}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <div style={{ padding: 20 }}>
+                            <Empty title="Tidak ada pohon yang sesuai">
+                              Ubah kata kunci pencarian atau reset filter untuk
+                              melihat seluruh inventaris kawasan.
+                            </Empty>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </section>
     </div>
   );

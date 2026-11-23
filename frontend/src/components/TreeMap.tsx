@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import type { Site, Tree } from "../types";
 import { useWidth } from "../theme";
+import { registerMsAlphaProtocol, msAlphaUrl } from "../utils/rasterProtocol";
+import { useLiteMode } from "../utils/netProfile";
 import { buildCarbonGrid, GRID_LEGEND } from "../utils/branchCarbon";
 
 // MapLibre 6 needs an explicit bundled worker, including its shared module.
@@ -27,6 +29,8 @@ maplibregl.setWorkerUrl(mapWorkerUrl);
 const CARBON_BLACK = "#191919";
 const LIGHT_GRAY_HOVER = "#f3f4f6";
 const LIGHT_GRAY_DIVIDER = "#eceff2";
+registerMsAlphaProtocol(); // tile GeoTIFF: hitam -> transparan, retry, cache
+
 const BORDER_GRAY = "#dfe3e7";
 const ACCENT_GREEN = "#1e5631";
 const ACCENT_GREEN_HOVER = "#164225";
@@ -42,6 +46,7 @@ export type MultispectralOverlay = {
   tile_url: string;
   opacity?: number;
   focusSeq?: number;
+  maxzoom?: number;
 };
 
 type Mode = "browse" | "add" | "move" | "crown" | "area";
@@ -786,6 +791,8 @@ export default function TreeMap(props: Props) {
     }
   }, [ready, props.layer?.id]);
 
+  const { lite } = useLiteMode();
+
   // Render Layer Raster GeoTIFF (.tiff)
   useEffect(() => {
     const map = mapRef.current;
@@ -802,8 +809,10 @@ export default function TreeMap(props: Props) {
       const validBounds = sanitizeBounds(ms.bounds);
       map.addSource("survey-multispectral", {
         type: "raster",
-        tiles: [resolveTileUrl(ms.tile_url)],
+        tiles: [msAlphaUrl(resolveTileUrl(ms.tile_url))],
         tileSize: 256,
+        // Batasi zoom tile: di atasnya MapLibre cukup memperbesar tile yang ada (tanpa request baru)
+        maxzoom: ms.maxzoom ?? (lite ? 18 : 20),
         ...(validBounds ? { bounds: validBounds } : {}),
       });
       map.addLayer(
@@ -813,13 +822,13 @@ export default function TreeMap(props: Props) {
           source: "survey-multispectral",
           paint: {
             "raster-opacity": ms.opacity ?? 0.85,
-            "raster-fade-duration": 150,
+            "raster-fade-duration": lite ? 0 : 150,
           },
         },
         "boundary-fill"
       );
     }
-  }, [ready, props.multispectral?.tile_url]);
+  }, [ready, props.multispectral?.tile_url, lite]);
 
   // Update opasitas GeoTIFF secara halus tanpa memuat ulang tile
   useEffect(() => {

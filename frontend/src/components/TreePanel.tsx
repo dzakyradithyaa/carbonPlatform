@@ -1,21 +1,5 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
-import {
-  Trees,
-  Ruler,
-  ArrowUpRight,
-  MapPin,
-  Plus,
-  Pencil,
-  History,
-  Camera,
-  CheckCheck,
-  Clock3,
-  FileCheck2,
-  Leaf,
-  ScanLine,
-  Sigma,
-} from "lucide-react";
 import { api, post, query } from "../api";
 import type { Tree, Survey, User, Observation } from "../types";
 import { conditionLabels, formatNumber, formatDate } from "../types";
@@ -26,7 +10,18 @@ import {
   squareOfSum,
   equivalentDbh,
 } from "../utils/branchCarbon";
-import { Badge, Empty, ErrorNote, Field, Modal, Spinner } from "./UI";
+import {
+  Btn,
+  EmptyNote,
+  GroupLabel,
+  Hint,
+  KeyValueList,
+  P,
+  Pill,
+  card,
+} from "./mapPanelUi";
+import type { KV, Tone } from "./mapPanelUi";
+import { PopActions, PopError, PopField, PopupShell, ppInput } from "./popupUi";
 
 export type PlotSummary = {
   name: string;
@@ -47,22 +42,209 @@ type Props = {
   notify: (m: string) => void;
 };
 
-const cell: CSSProperties = {
-  padding: "6px 8px",
-  fontSize: 12,
-  borderBottom: "1px solid #eceff2",
+/* ---------- Gaya & pembantu tampilan (hanya untuk panel, logika tidak diubah) ---------- */
+
+const MISSING = "Belum ada";
+
+const smallLabel: CSSProperties = { fontSize: 11, color: P.text2 };
+const bigNumber: CSSProperties = {
+  fontWeight: 600,
+  color: P.text,
+  letterSpacing: -0.3,
+  fontVariantNumeric: "tabular-nums",
+};
+const th: CSSProperties = {
+  padding: "6px 10px",
+  background: P.canvas,
+  color: P.text2,
+  fontSize: 11,
+  fontWeight: 600,
   textAlign: "right",
 };
-const cellLeft: CSSProperties = { ...cell, textAlign: "left" };
-const headCell: CSSProperties = {
-  ...cell,
-  background: "#f4f5f6",
-  color: "#68717a",
-  fontSize: 10,
-  fontWeight: 700,
-  letterSpacing: 0.6,
-  textTransform: "uppercase",
+const td: CSSProperties = {
+  padding: "6px 10px",
+  borderTop: `1px solid ${P.hairline}`,
+  fontSize: 12,
+  color: P.text,
+  textAlign: "right",
+  fontVariantNumeric: "tabular-nums",
 };
+
+const humanize = (v: string) => {
+  const s = v.replaceAll("_", " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+/** Angka atau teks "Belum ada" bila nilainya kosong. */
+const fmt = (v: number | null | undefined, digits?: number) =>
+  v == null || !Number.isFinite(v) ? MISSING : formatNumber(v, digits);
+
+/** Angka dengan satuan; tanpa satuan bila nilainya kosong. */
+const fmtUnit = (v: number | null | undefined, unit: string, digits?: number) =>
+  v == null || !Number.isFinite(v)
+    ? MISSING
+    : `${formatNumber(v, digits)} ${unit}`;
+
+const statusLabels: Record<string, string> = {
+  draft: "Draf",
+  submitted: "Diajukan",
+  approved: "Disetujui",
+  changes_requested: "Perlu perbaikan",
+  rejected: "Ditolak",
+};
+const statusTone = (v: string): Tone =>
+  v === "approved"
+    ? "green"
+    : v === "submitted"
+    ? "blue"
+    : v === "changes_requested"
+    ? "amber"
+    : v === "rejected"
+    ? "red"
+    : "neutral";
+
+function StatusPill({ value }: { value: string }) {
+  return (
+    <Pill tone={statusTone(value)}>
+      {statusLabels[value] || humanize(value)}
+    </Pill>
+  );
+}
+
+const conditionTone = (v: string): Tone =>
+  /dead|mati/i.test(v)
+    ? "red"
+    : /alive|healthy|sehat|hidup/i.test(v)
+    ? "green"
+    : /unknown|not_observed|belum/i.test(v)
+    ? "neutral"
+    : "amber";
+
+const conditionText = (v: string) =>
+  (conditionLabels as Record<string, string>)[v] || humanize(v);
+
+function ConditionPill({ value }: { value: string }) {
+  return <Pill tone={conditionTone(value)}>{conditionText(value)}</Pill>;
+}
+
+function Metric({
+  label,
+  value,
+  unit,
+  digits,
+}: {
+  label: string;
+  value: number | null | undefined;
+  unit: string;
+  digits?: number;
+}) {
+  const empty = value == null || !Number.isFinite(value);
+  return (
+    <div style={{ ...card, flex: 1, minWidth: 0, padding: "8px 10px" }}>
+      <div style={smallLabel}>{label}</div>
+      <div style={{ marginTop: 2 }}>
+        {empty ? (
+          <span style={{ fontSize: 12, color: P.text2 }}>{MISSING}</span>
+        ) : (
+          <>
+            <span style={{ ...bigNumber, fontSize: 18 }}>
+              {formatNumber(value, digits)}
+            </span>
+            <span
+              style={{
+                marginLeft: 4,
+                fontSize: 11.5,
+                fontWeight: 500,
+                color: P.text2,
+              }}
+            >
+              {unit}
+            </span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ErrorBox({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      style={{
+        padding: "8px 10px",
+        borderRadius: 6,
+        background: P.dangerSoft,
+        color: "#9a3d36",
+        fontSize: 11.5,
+        lineHeight: 1.45,
+      }}
+    >
+      {message}
+    </div>
+  );
+}
+
+function Segmented({
+  items,
+  value,
+  onChange,
+}: {
+  items: [string, string][];
+  value: string;
+  onChange: (key: string) => void;
+}) {
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
+  return (
+    <div
+      role="tablist"
+      style={{
+        display: "flex",
+        gap: 2,
+        padding: 2,
+        borderRadius: 6,
+        background: P.track,
+      }}
+    >
+      {items.map(([key, label]) => {
+        const selected = value === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(key)}
+            onMouseEnter={() => setHoverKey(key)}
+            onMouseLeave={() => setHoverKey(null)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 26,
+              border: 0,
+              borderRadius: 4,
+              background: selected
+                ? P.surface
+                : hoverKey === key
+                ? P.press
+                : P.track,
+              boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.12)" : "none",
+              color: selected ? P.text : P.text2,
+              fontFamily: "inherit",
+              fontSize: 11.5,
+              fontWeight: selected ? 600 : 500,
+              cursor: "pointer",
+              transition: "background-color 0.15s ease",
+            }}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function TreePanel({
   treeId,
@@ -177,454 +359,655 @@ export default function TreePanel({
     ["photos", "Foto"],
   ];
 
+  const openReview = (obs: Observation, status: string) => {
+    setReview({ observation: obs, status });
+    setReason("");
+    setModalError("");
+  };
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+        minWidth: 0,
+      }}
+    >
       {loading ? (
-        <Spinner />
+        <div style={{ ...card, padding: 12, fontSize: 12, color: P.text2 }}>
+          Memuat detail pohon…
+        </div>
       ) : error && !tree ? (
-        <ErrorNote message={error} />
+        <ErrorBox message={error} />
       ) : (
         tree && (
           <>
-            <div className="tree-identity">
-              <div className="tree-emblem">
-                <Trees size={31} strokeWidth={1.45} />
-              </div>
-              <div>
-                <h2>{tree.tag}</h2>
-                <p>
-                  {tree.species === "Calophyllum inophyllum"
-                    ? "Nyamplung"
-                    : tree.species || "Jenis belum diketahui"}
-                </p>
-              </div>
-              <button
-                className="icon-button"
-                title="Buka LiDAR"
-                aria-label="Lihat pohon dalam 3D"
-                onClick={onInspect}
+            {/* Identitas pohon */}
+            <div style={{ ...card, padding: "10px 12px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  justifyContent: "space-between",
+                  gap: 12,
+                }}
               >
-                <ScanLine size={19} />
-              </button>
-            </div>
-            <div className="tree-meta">
-              <span>
-                <MapPin size={13} />
-                {tree.plot || "Plot belum ditentukan"}
-              </span>
-              <Badge
-                value={current?.condition || tree.condition || "unknown"}
-              />
-            </div>
-            <div className="panel-tabs" role="tablist">
-              {tabs.map(([key, label]) => (
-                <button
-                  key={key}
-                  role="tab"
-                  aria-selected={tab === key}
-                  onClick={() => setTab(key)}
+                <div style={{ minWidth: 0 }}>
+                  <h2
+                    style={{
+                      margin: 0,
+                      fontSize: 15,
+                      fontWeight: 600,
+                      letterSpacing: -0.2,
+                      color: P.text,
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {tree.tag}
+                  </h2>
+                  <p
+                    style={{
+                      margin: "1px 0 0",
+                      fontSize: 12,
+                      color: P.text2,
+                    }}
+                  >
+                    {tree.species === "Calophyllum inophyllum"
+                      ? "Nyamplung"
+                      : tree.species || "Jenis belum diketahui"}
+                  </p>
+                </div>
+                <Btn
+                  size="sm"
+                  variant="secondary"
+                  title="Buka LiDAR"
+                  onClick={onInspect}
                 >
-                  {label}
-                </button>
-              ))}
+                  Lihat 3D
+                </Btn>
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 6,
+                  marginTop: 8,
+                }}
+              >
+                <Pill>{tree.plot || "Plot belum ditentukan"}</Pill>
+                <ConditionPill
+                  value={current?.condition || tree.condition || "unknown"}
+                />
+              </div>
             </div>
 
-            <div className="panel-scroll">
-              <ErrorNote message={error} />
+            <Segmented items={tabs} value={tab} onChange={setTab} />
 
-              {tab === "profile" && (
-                <>
-                  <div className="panel-section-label">
-                    SURVEI TERPILIH{" "}
-                    <span>{survey ? formatDate(survey.acquired_at) : "—"}</span>
-                  </div>
-                  <div className="measurement-pair">
-                    <div>
-                      <Ruler size={16} />
-                      <span>DBH ekuivalen</span>
-                      <strong>
-                        {formatNumber(
-                          branches.length ? Math.sqrt(sumSq) : current?.dbh_cm,
-                          1
-                        )}{" "}
-                        <small>cm</small>
-                      </strong>
-                    </div>
-                    <div>
-                      <ArrowUpRight size={16} />
-                      <span>Tinggi pohon</span>
-                      <strong>
-                        {formatNumber(current?.height_m)} <small>m</small>
-                      </strong>
-                    </div>
-                  </div>
-                  <div className="carbon-card">
-                    <div>
-                      <Leaf size={17} />
-                      <span>Estimasi stok karbon</span>
-                    </div>
-                    <strong>
-                      {formatNumber(estimate?.carbon_kg)} <small>kg C</small>
-                    </strong>
-                    <p>
-                      {estimate
-                        ? `${estimate.stale ? "Perlu dihitung ulang · " : ""}${
-                            estimate.is_demo ? "Model demonstrasi · " : ""
-                          }${
-                            estimate.status === "approved"
-                              ? "Hasil disetujui"
-                              : "Hasil otomatis · belum disetujui"
-                          }`
-                        : "Belum tersedia untuk survei ini"}
-                    </p>
-                    {estimate?.stddev_kg != null && (
-                      <small>
-                        Simpangan baku: {formatNumber(estimate.stddev_kg)} kg C
-                      </small>
-                    )}
-                  </div>
-                  <div className="panel-section-label">
-                    JENIS & KOORDINAT POHON{" "}
-                    {canEdit && (
-                      <button
-                        className="text-button"
-                        onClick={() => onEdit(tree)}
-                      >
-                        <Pencil size={12} />
-                        Edit
-                      </button>
-                    )}
-                  </div>
-                  <dl className="detail-list">
-                    <div>
-                      <dt>Jenis / nama ilmiah</dt>
-                      <dd>
-                        <em>{tree.species || "Belum diketahui"}</em>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Lintang</dt>
-                      <dd className="mono">{tree.latitude.toFixed(7)}</dd>
-                    </div>
-                    <div>
-                      <dt>Bujur</dt>
-                      <dd className="mono">{tree.longitude.toFixed(7)}</dd>
-                    </div>
-                    <div>
-                      <dt>Sumber posisi</dt>
-                      <dd>{tree.location_source || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>Akurasi posisi</dt>
-                      <dd>
-                        {tree.position_accuracy_m == null
-                          ? "Belum dinilai"
-                          : `${formatNumber(tree.position_accuracy_m)} m`}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Jumlah cabang</dt>
-                      <dd>{realBranches ? branches.length : "—"}</dd>
-                    </div>
-                    {plotSummary && (
-                      <div>
-                        <dt>Plot {plotSummary.name}</dt>
-                        <dd>
-                          {plotSummary.count} pohon
-                          {plotSummary.avgCarbon != null
-                            ? ` · rata-rata ${formatNumber(
-                                plotSummary.avgCarbon,
-                                0
-                              )} kg C`
-                            : ""}
-                        </dd>
-                      </div>
-                    )}
-                    <div>
-                      <dt>Revisi catatan</dt>
-                      <dd>v{tree.revision}</dd>
-                    </div>
-                  </dl>
-                  {tree.notes && (
-                    <div className="note-box">
-                      <strong>Catatan lapangan</strong>
-                      <p>{tree.notes}</p>
-                    </div>
-                  )}
-                  <div className="panel-info">
-                    <Clock3 size={15} />
-                    <span>
-                      Setiap pengukuran disimpan sesuai tanggal survei. Catatan
-                      sebelumnya tetap tersedia.
-                    </span>
-                  </div>
-                </>
-              )}
+            <ErrorBox message={error} />
 
-              {tab === "observations" && (
-                <>
-                  <div className="panel-section-label">
-                    CABANG & PERHITUNGAN KARBON{" "}
-                    <span>{branches.length} cabang</span>
-                  </div>
-                  {branches.length ? (
+            {tab === "profile" && (
+              <>
+                <GroupLabel
+                  right={
+                    survey ? formatDate(survey.acquired_at) : "Belum ada survei"
+                  }
+                >
+                  Survei terpilih
+                </GroupLabel>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <Metric
+                    label="DBH ekuivalen"
+                    value={branches.length ? Math.sqrt(sumSq) : current?.dbh_cm}
+                    unit="cm"
+                    digits={1}
+                  />
+                  <Metric
+                    label="Tinggi pohon"
+                    value={current?.height_m}
+                    unit="m"
+                  />
+                </div>
+
+                <div style={{ ...card, padding: "10px 12px" }}>
+                  <div style={smallLabel}>Estimasi stok karbon</div>
+                  {estimate ? (
                     <>
-                      <div
-                        style={{
-                          overflowX: "auto",
-                          border: "1px solid #eceff2",
-                          borderRadius: 7,
-                        }}
-                      >
-                        <table
-                          style={{ width: "100%", borderCollapse: "collapse" }}
+                      <div style={{ marginTop: 2 }}>
+                        <span style={{ ...bigNumber, fontSize: 22 }}>
+                          {fmt(estimate.carbon_kg)}
+                        </span>
+                        <span
+                          style={{
+                            marginLeft: 4,
+                            fontSize: 12,
+                            fontWeight: 500,
+                            color: P.text2,
+                          }}
                         >
-                          <thead>
-                            <tr>
-                              <th style={{ ...headCell, textAlign: "left" }}>
-                                Cabang
-                              </th>
-                              <th style={headCell}>d (cm)</th>
-                              <th style={headCell}>d² (cm²)</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {branches.map((b, i) => (
-                              <tr key={b.id || i}>
-                                <td style={cellLeft}>
-                                  {b.label || `Cabang ${i + 1}`}
-                                </td>
-                                <td style={cell}>
-                                  {formatNumber(b.diameter_cm, 2)}
-                                </td>
-                                <td style={cell}>
-                                  {formatNumber(b.diameter_cm ** 2, 2)}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                          <tfoot>
-                            <tr>
-                              <td
-                                style={{ ...cellLeft, fontWeight: 700 }}
-                                colSpan={2}
-                              >
-                                Σ d²
-                              </td>
-                              <td style={{ ...cell, fontWeight: 700 }}>
-                                {formatNumber(sumSq, 2)}
-                              </td>
-                            </tr>
-                          </tfoot>
-                        </table>
-                      </div>
-                      <dl className="detail-list">
-                        <div>
-                          <dt>DBH ekuivalen √Σd²</dt>
-                          <dd>{formatNumber(equivalentDbh(branches), 2)} cm</dd>
-                        </div>
-                        <div>
-                          <dt>Estimasi karbon</dt>
-                          <dd>{formatNumber(estimate?.carbon_kg)} kg C</dd>
-                        </div>
-                      </dl>
-                      <div className="panel-info">
-                        <Sigma size={15} />
-                        <span>
-                          Karbon dihitung dari kuadrat diameter{" "}
-                          <b>tiap cabang lalu dijumlahkan</b> (Σd²), bukan
-                          kuadrat dari jumlah diameter ((Σd)² ={" "}
-                          {formatNumber(squareOfSum(branches), 2)} cm²).
-                          {!realBranches
-                            ? " Data cabang belum ada, jadi DBH dipakai sebagai satu batang."
-                            : ""}
+                          kg C
                         </span>
                       </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 6,
+                          marginTop: 8,
+                        }}
+                      >
+                        {estimate.stale && (
+                          <Pill tone="amber">Perlu dihitung ulang</Pill>
+                        )}
+                        {estimate.is_demo && <Pill>Model demonstrasi</Pill>}
+                        <Pill
+                          tone={
+                            estimate.status === "approved" ? "green" : "neutral"
+                          }
+                        >
+                          {estimate.status === "approved"
+                            ? "Hasil disetujui"
+                            : "Otomatis, belum disetujui"}
+                        </Pill>
+                      </div>
+                      {estimate.stddev_kg != null && (
+                        <div style={{ ...smallLabel, marginTop: 8 }}>
+                          Simpangan baku {fmt(estimate.stddev_kg)} kg C
+                        </div>
+                      )}
                     </>
                   ) : (
-                    <Empty title="Data cabang belum ada">
-                      Isi diameter cabang atau DBH agar karbon dapat dihitung.
-                    </Empty>
+                    <div style={{ marginTop: 4, fontSize: 12, color: P.text2 }}>
+                      Belum tersedia untuk survei ini
+                    </div>
                   )}
+                </div>
 
-                  <div className="panel-section-label">PENGAMATAN SAAT INI</div>
-                  {current ? (
-                    <>
-                      <div className="observation-summary">
-                        <Badge value={current.status} />
-                        <span>{formatDate(current.observed_at)}</span>
-                      </div>
-                      <dl className="detail-list">
-                        <div>
-                          <dt>DBH</dt>
-                          <dd>{formatNumber(current.dbh_cm)} cm</dd>
-                        </div>
-                        <div>
-                          <dt>Tinggi</dt>
-                          <dd>{formatNumber(current.height_m)} m</dd>
-                        </div>
-                        <div>
-                          <dt>Kondisi</dt>
-                          <dd>
-                            {conditionLabels[current.condition] ||
-                              current.condition}
-                          </dd>
-                        </div>
-                      </dl>
-                      <p className="muted">
-                        {current.notes || "Tidak ada catatan tambahan."}
-                      </p>
-                      <div className="stack-actions">
-                        {canEdit && (
-                          <button
-                            className="button secondary"
-                            onClick={() => {
-                              setObservation(current);
-                              setModalError("");
+                <GroupLabel
+                  right={
+                    canEdit ? (
+                      <Btn
+                        size="sm"
+                        variant="quiet"
+                        onClick={() => onEdit(tree)}
+                      >
+                        Edit
+                      </Btn>
+                    ) : undefined
+                  }
+                >
+                  Jenis dan koordinat pohon
+                </GroupLabel>
+                <KeyValueList
+                  rows={
+                    [
+                      {
+                        id: "species",
+                        label: "Jenis / nama ilmiah",
+                        value: <em>{tree.species || "Belum diketahui"}</em>,
+                      },
+                      {
+                        id: "lat",
+                        label: "Lintang",
+                        value: tree.latitude.toFixed(7),
+                      },
+                      {
+                        id: "lng",
+                        label: "Bujur",
+                        value: tree.longitude.toFixed(7),
+                      },
+                      {
+                        id: "source",
+                        label: "Sumber posisi",
+                        value: tree.location_source || MISSING,
+                      },
+                      {
+                        id: "accuracy",
+                        label: "Akurasi posisi",
+                        value:
+                          tree.position_accuracy_m == null
+                            ? "Belum dinilai"
+                            : `${formatNumber(tree.position_accuracy_m)} m`,
+                      },
+                      {
+                        id: "branches",
+                        label: "Jumlah cabang",
+                        value: realBranches ? branches.length : MISSING,
+                      },
+                      ...(plotSummary
+                        ? [
+                            {
+                              id: "plot",
+                              label: `Plot ${plotSummary.name}`,
+                              value: `${plotSummary.count} pohon${
+                                plotSummary.avgCarbon != null
+                                  ? `, rata-rata ${formatNumber(
+                                      plotSummary.avgCarbon,
+                                      0
+                                    )} kg C`
+                                  : ""
+                              }`,
+                            },
+                          ]
+                        : []),
+                      {
+                        id: "revision",
+                        label: "Revisi catatan",
+                        value: `v${tree.revision}`,
+                      },
+                    ] as KV[]
+                  }
+                />
+
+                {tree.notes && (
+                  <div style={{ ...card, padding: "9px 10px" }}>
+                    <div
+                      style={{ fontSize: 12, fontWeight: 600, color: P.text }}
+                    >
+                      Catatan lapangan
+                    </div>
+                    <p
+                      style={{
+                        margin: "3px 0 0",
+                        fontSize: 11.5,
+                        lineHeight: 1.5,
+                        color: P.text2,
+                      }}
+                    >
+                      {tree.notes}
+                    </p>
+                  </div>
+                )}
+                <Hint>
+                  Setiap pengukuran disimpan sesuai tanggal survei. Catatan
+                  sebelumnya tetap tersedia.
+                </Hint>
+              </>
+            )}
+
+            {tab === "observations" && (
+              <>
+                <GroupLabel right={`${branches.length} cabang`}>
+                  Cabang dan perhitungan karbon
+                </GroupLabel>
+                {branches.length ? (
+                  <>
+                    <div style={{ ...card, overflowX: "auto" }}>
+                      <table
+                        style={{ width: "100%", borderCollapse: "collapse" }}
+                      >
+                        <thead>
+                          <tr>
+                            <th style={{ ...th, textAlign: "left" }}>Cabang</th>
+                            <th style={th}>d (cm)</th>
+                            <th style={th}>d² (cm²)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {branches.map((b, i) => (
+                            <tr key={b.id || i}>
+                              <td style={{ ...td, textAlign: "left" }}>
+                                {b.label || `Cabang ${i + 1}`}
+                              </td>
+                              <td style={td}>
+                                {formatNumber(b.diameter_cm, 2)}
+                              </td>
+                              <td style={td}>
+                                {formatNumber(b.diameter_cm ** 2, 2)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr>
+                            <td
+                              style={{
+                                ...td,
+                                textAlign: "left",
+                                fontWeight: 600,
+                                background: P.canvas,
+                              }}
+                              colSpan={2}
+                            >
+                              Σ d²
+                            </td>
+                            <td
+                              style={{
+                                ...td,
+                                fontWeight: 600,
+                                background: P.canvas,
+                              }}
+                            >
+                              {formatNumber(sumSq, 2)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                    <KeyValueList
+                      rows={[
+                        {
+                          id: "eqdbh",
+                          label: "DBH ekuivalen √Σd²",
+                          value: `${formatNumber(
+                            equivalentDbh(branches),
+                            2
+                          )} cm`,
+                        },
+                        {
+                          id: "carbon",
+                          label: "Estimasi karbon",
+                          value: estimate
+                            ? `${formatNumber(estimate.carbon_kg)} kg C`
+                            : MISSING,
+                        },
+                      ]}
+                    />
+                    <Hint>
+                      Karbon dihitung dari kuadrat diameter{" "}
+                      <b style={{ color: P.text }}>
+                        tiap cabang lalu dijumlahkan
+                      </b>{" "}
+                      (Σd²), bukan kuadrat dari jumlah diameter ((Σd)² ={" "}
+                      {formatNumber(squareOfSum(branches), 2)} cm²).
+                      {!realBranches
+                        ? " Data cabang belum ada, jadi DBH dipakai sebagai satu batang."
+                        : ""}
+                    </Hint>
+                  </>
+                ) : (
+                  <EmptyNote title="Data cabang belum ada">
+                    Isi diameter cabang atau DBH agar karbon dapat dihitung.
+                  </EmptyNote>
+                )}
+
+                <GroupLabel>Pengamatan saat ini</GroupLabel>
+                {current ? (
+                  <>
+                    <div
+                      style={{
+                        ...card,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "7px 10px",
+                      }}
+                    >
+                      <StatusPill value={current.status} />
+                      <span style={smallLabel}>
+                        {formatDate(current.observed_at)}
+                      </span>
+                    </div>
+                    <KeyValueList
+                      rows={[
+                        {
+                          id: "dbh",
+                          label: "DBH",
+                          value: fmtUnit(current.dbh_cm, "cm"),
+                        },
+                        {
+                          id: "height",
+                          label: "Tinggi",
+                          value: fmtUnit(current.height_m, "m"),
+                        },
+                        {
+                          id: "condition",
+                          label: "Kondisi",
+                          value: conditionText(current.condition),
+                        },
+                      ]}
+                    />
+                    <Hint>
+                      {current.notes || "Tidak ada catatan tambahan."}
+                    </Hint>
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      {canEdit && (
+                        <Btn
+                          full
+                          variant="secondary"
+                          onClick={() => {
+                            setObservation(current);
+                            setModalError("");
+                          }}
+                        >
+                          Koreksi catatan
+                        </Btn>
+                      )}
+                      {canEdit &&
+                        ["draft", "changes_requested"].includes(
+                          current.status
+                        ) && (
+                          <Btn
+                            full
+                            variant="secondary"
+                            onClick={() => openReview(current, "submitted")}
+                          >
+                            Ajukan tinjauan
+                          </Btn>
+                        )}
+                      {canReview && current.status === "submitted" && (
+                        <>
+                          <Btn
+                            full
+                            variant="primary"
+                            onClick={() => openReview(current, "approved")}
+                          >
+                            Setujui pengamatan
+                          </Btn>
+                          <Btn
+                            full
+                            variant="secondary"
+                            onClick={() =>
+                              openReview(current, "changes_requested")
+                            }
+                          >
+                            Minta perbaikan
+                          </Btn>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <EmptyNote title="Belum ada pengamatan">
+                    Tambahkan pengukuran untuk survei yang dipilih.
+                  </EmptyNote>
+                )}
+              </>
+            )}
+
+            {tab === "history" && (
+              <>
+                <GroupLabel>Riwayat pengukuran</GroupLabel>
+                {tree.observations?.length ? (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                  >
+                    {tree.observations.map((o) => (
+                      <article
+                        key={o.id}
+                        style={{ ...card, padding: "9px 10px" }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
+                        >
+                          <strong
+                            style={{
+                              minWidth: 0,
+                              fontSize: 12,
+                              color: P.text,
+                              overflowWrap: "anywhere",
                             }}
                           >
-                            <Pencil size={15} />
-                            Koreksi catatan
-                          </button>
+                            {surveys.find((s) => s.id === o.survey_id)?.name ||
+                              formatDate(o.observed_at)}
+                          </strong>
+                          <StatusPill value={o.status} />
+                        </div>
+                        <div style={{ ...smallLabel, marginTop: 2 }}>
+                          {formatDate(o.observed_at)}, revisi {o.revision}
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: "4px 16px",
+                            marginTop: 8,
+                            fontSize: 12,
+                            color: P.text2,
+                          }}
+                        >
+                          <span>
+                            DBH{" "}
+                            <b style={{ color: P.text }}>
+                              {fmtUnit(o.dbh_cm, "cm")}
+                            </b>
+                          </span>
+                          <span>
+                            Tinggi{" "}
+                            <b style={{ color: P.text }}>
+                              {fmtUnit(o.height_m, "m")}
+                            </b>
+                          </span>
+                        </div>
+                        {o.notes && (
+                          <p
+                            style={{
+                              margin: "6px 0 0",
+                              fontSize: 11.5,
+                              lineHeight: 1.5,
+                              color: P.text2,
+                            }}
+                          >
+                            {o.notes}
+                          </p>
                         )}
-                        {canEdit &&
-                          ["draft", "changes_requested"].includes(
-                            current.status
-                          ) && (
-                            <button
-                              className="button secondary"
-                              onClick={() => {
-                                setReview({
-                                  observation: current,
-                                  status: "submitted",
-                                });
-                                setReason("");
-                                setModalError("");
-                              }}
-                            >
-                              <FileCheck2 size={15} />
-                              Ajukan tinjauan
-                            </button>
-                          )}
-                        {canReview && current.status === "submitted" && (
-                          <>
-                            <button
-                              className="button primary"
-                              onClick={() => {
-                                setReview({
-                                  observation: current,
-                                  status: "approved",
-                                });
-                                setReason("");
-                                setModalError("");
-                              }}
-                            >
-                              <CheckCheck size={15} />
-                              Setujui pengamatan
-                            </button>
-                            <button
-                              className="button secondary"
-                              onClick={() => {
-                                setReview({
-                                  observation: current,
-                                  status: "changes_requested",
-                                });
-                                setReason("");
-                                setModalError("");
-                              }}
-                            >
-                              Minta perbaikan
-                            </button>
-                          </>
+                        {o.supersedes_id && (
+                          <div style={{ ...smallLabel, marginTop: 6 }}>
+                            Revisi dari pengamatan sebelumnya
+                          </div>
                         )}
-                      </div>
-                    </>
-                  ) : (
-                    <Empty title="Belum ada pengamatan">
-                      Tambahkan pengukuran untuk survei yang dipilih.
-                    </Empty>
-                  )}
-                </>
-              )}
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyNote title="Riwayat masih kosong" />
+                )}
 
-              {tab === "history" && (
-                <>
-                  <div className="panel-section-label">RIWAYAT PENGUKURAN</div>
-                  {tree.observations?.length ? (
-                    <div className="timeline">
-                      {tree.observations.map((o) => (
-                        <article key={o.id}>
-                          <div className="timeline-dot" />
-                          <div className="timeline-heading">
-                            <strong>
-                              {surveys.find((s) => s.id === o.survey_id)
-                                ?.name || formatDate(o.observed_at)}
-                            </strong>
-                            <Badge value={o.status} />
-                          </div>
-                          <small>
-                            {formatDate(o.observed_at)} · revisi {o.revision}
-                          </small>
-                          <div className="timeline-values">
-                            <span>
-                              DBH <b>{formatNumber(o.dbh_cm)} cm</b>
-                            </span>
-                            <span>
-                              Tinggi <b>{formatNumber(o.height_m)} m</b>
-                            </span>
-                          </div>
-                          {o.notes && <p>{o.notes}</p>}
-                          {o.supersedes_id && (
-                            <small>Revisi dari pengamatan sebelumnya</small>
-                          )}
-                        </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <Empty title="Riwayat masih kosong" />
-                  )}
-                  <div className="panel-section-label">AKTIVITAS CATATAN</div>
-                  {tree.audit?.map((event: any) => (
-                    <div className="audit-row" key={event.id}>
-                      <History size={14} />
-                      <div>
-                        <strong>{event.action.replaceAll("_", " ")}</strong>
-                        <p>{event.reason || "Perubahan catatan tersimpan"}</p>
-                        <small>{formatDate(event.created_at)}</small>
-                      </div>
-                    </div>
-                  ))}
-                </>
-              )}
-
-              {tab === "photos" && (
-                <>
-                  {canEdit && (
-                    <label className="upload-zone compact">
-                      <Camera size={25} />
-                      <strong>
-                        {busy ? "Mengunggah…" : "Tambahkan foto lapangan"}
-                      </strong>
-                      <span>JPG, PNG, atau WebP</span>
-                      <input
-                        disabled={busy}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) upload(f);
-                          e.target.value = "";
+                <GroupLabel>Aktivitas catatan</GroupLabel>
+                {tree.audit?.length ? (
+                  <div style={card}>
+                    {tree.audit.map((event: any, i: number) => (
+                      <div
+                        key={event.id}
+                        style={{
+                          padding: "7px 10px",
+                          borderTop: i ? `1px solid ${P.hairline}` : "none",
                         }}
-                      />
-                    </label>
-                  )}
-                  <div className="photo-grid">
-                    {tree.attachments?.map((a: any) => (
+                      >
+                        <div
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: P.text,
+                          }}
+                        >
+                          {humanize(String(event.action))}
+                        </div>
+                        <div
+                          style={{
+                            marginTop: 2,
+                            fontSize: 11.5,
+                            lineHeight: 1.45,
+                            color: P.text2,
+                          }}
+                        >
+                          {event.reason || "Perubahan catatan tersimpan"}
+                        </div>
+                        <div style={{ ...smallLabel, marginTop: 2 }}>
+                          {formatDate(event.created_at)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyNote title="Belum ada aktivitas" />
+                )}
+              </>
+            )}
+
+            {tab === "photos" && (
+              <>
+                {canEdit && (
+                  <label
+                    style={{
+                      ...card,
+                      display: "block",
+                      padding: "12px 10px",
+                      textAlign: "center",
+                      cursor: busy ? "default" : "pointer",
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: P.text,
+                      }}
+                    >
+                      {busy ? "Mengunggah…" : "Tambahkan foto lapangan"}
+                    </span>
+                    <span
+                      style={{ display: "block", marginTop: 2, ...smallLabel }}
+                    >
+                      JPG, PNG, atau WebP
+                    </span>
+                    <input
+                      disabled={busy}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) upload(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
+                {tree.attachments?.length ? (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                      gap: 6,
+                    }}
+                  >
+                    {tree.attachments.map((a: any) => (
                       <a
                         key={a.id}
                         href={`/api/attachments/${a.id}/file`}
                         target="_blank"
                         rel="noreferrer"
+                        style={{
+                          ...card,
+                          display: "block",
+                          color: P.text2,
+                          textDecoration: "none",
+                        }}
                       >
                         <img
                           src={`/api/attachments/${a.id}/file`}
@@ -632,32 +1015,55 @@ export default function TreePanel({
                             a.filename || a.original_name || `Foto ${tree.tag}`
                           }
                           loading="lazy"
+                          style={{
+                            display: "block",
+                            width: "100%",
+                            aspectRatio: "4 / 3",
+                            objectFit: "cover",
+                            background: P.track,
+                          }}
                         />
-                        <span>
+                        <span
+                          style={{
+                            display: "block",
+                            padding: "6px 8px",
+                            fontSize: 11,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
                           {a.filename || a.original_name || "Foto lapangan"}
                         </span>
                       </a>
                     ))}
                   </div>
-                  {!tree.attachments?.length && (
-                    <Empty title="Belum ada foto" icon={<Camera size={28} />}>
-                      Foto akan tersimpan bersama identitas pohon dan surveinya.
-                    </Empty>
-                  )}
-                </>
-              )}
-            </div>
+                ) : (
+                  <EmptyNote title="Belum ada foto">
+                    Foto akan tersimpan bersama identitas pohon dan surveinya.
+                  </EmptyNote>
+                )}
+              </>
+            )}
 
             {canEdit && (
-              <div className="panel-footer">
-                <button
-                  className="button primary full"
+              <div
+                style={{
+                  position: "sticky",
+                  bottom: 0,
+                  padding: "6px 0 8px",
+                  background: P.canvas,
+                  zIndex: 1,
+                }}
+              >
+                <Btn
+                  full
+                  variant="primary"
                   disabled={!survey || !!current}
                   onClick={() => setObservation(null)}
                 >
-                  <Plus size={17} />
                   Tambah pengamatan
-                </button>
+                </Btn>
               </div>
             )}
           </>
@@ -682,7 +1088,7 @@ export default function TreePanel({
         />
       )}
       {review && (
-        <Modal
+        <PopupShell
           title={
             review.status === "approved"
               ? "Setujui pengamatan"
@@ -698,29 +1104,23 @@ export default function TreePanel({
               submitReview();
             }}
           >
-            <Field label="Catatan tinjauan">
+            <PopField label="Catatan tinjauan">
               <textarea
                 required
+                style={ppInput}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 rows={3}
               />
-            </Field>
-            <ErrorNote message={modalError} />
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => setReview(null)}
-              >
-                Batal
-              </button>
-              <button className="button primary" disabled={busy}>
-                Simpan keputusan
-              </button>
-            </div>
+            </PopField>
+            <PopError message={modalError} />
+            <PopActions
+              onCancel={() => setReview(null)}
+              busy={busy}
+              submitLabel="Simpan keputusan"
+            />
           </form>
-        </Modal>
+        </PopupShell>
       )}
     </div>
   );
@@ -785,7 +1185,7 @@ function ObservationModal({
     }
   }
   return (
-    <Modal
+    <PopupShell
       title={existing ? "Koreksi pengamatan" : "Tambah pengamatan"}
       subtitle={`${tree.tag} · ${survey.name}`}
       onClose={onClose}
@@ -796,20 +1196,21 @@ function ObservationModal({
           save();
         }}
       >
-        <Field label="Tanggal pengamatan">
+        <PopField label="Tanggal pengamatan">
           <input
+            style={ppInput}
             type="date"
             required
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
-        </Field>
-        <div className="form-grid">
-          <Field
-            label="Diameter batang / DBH (cm)"
-            hint="Kosongkan jika belum diukur"
-          >
+        </PopField>
+        <div
+          style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}
+        >
+          <PopField label="DBH (cm)" hint="Kosongkan jika belum diukur">
             <input
+              style={ppInput}
               type="number"
               min="0.01"
               step="0.01"
@@ -817,9 +1218,10 @@ function ObservationModal({
               onChange={(e) => setDbh(e.target.value)}
               placeholder="Contoh: 24,5"
             />
-          </Field>
-          <Field label="Tinggi pohon (m)" hint="Kosongkan jika belum diukur">
+          </PopField>
+          <PopField label="Tinggi (m)" hint="Kosongkan jika belum diukur">
             <input
+              style={ppInput}
               type="number"
               min="0.01"
               step="0.01"
@@ -827,10 +1229,11 @@ function ObservationModal({
               onChange={(e) => setHeight(e.target.value)}
               placeholder="Contoh: 8,2"
             />
-          </Field>
+          </PopField>
         </div>
-        <Field label="Kondisi pohon">
+        <PopField label="Kondisi pohon">
           <select
+            style={ppInput}
             value={condition}
             onChange={(e) => setCondition(e.target.value)}
           >
@@ -842,58 +1245,61 @@ function ObservationModal({
                 </option>
               ))}
           </select>
-        </Field>
-        <Field label="Metode pengukuran">
+        </PopField>
+        <PopField label="Metode pengukuran">
           <input
+            style={ppInput}
             required
             value={method}
             onChange={(e) => setMethod(e.target.value)}
             placeholder="Contoh: pita diameter dan hypsometer"
           />
-        </Field>
+        </PopField>
         {(dbh === "" || height === "") && (
-          <Field label="Alasan pengukuran belum tersedia">
+          <PopField label="Alasan pengukuran belum tersedia">
             <textarea
+              style={ppInput}
               required={!["dead", "not_observed"].includes(condition)}
               rows={2}
               value={missingReason}
               onChange={(e) => setMissingReason(e.target.value)}
               placeholder="Contoh: puncak tertutup tajuk pohon lain"
             />
-          </Field>
+          </PopField>
         )}
-        <Field label="Catatan lapangan">
+        <PopField label="Catatan lapangan">
           <textarea
+            style={ppInput}
             rows={3}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Alat, metode, dan kondisi yang perlu dicatat…"
           />
-        </Field>
+        </PopField>
         {existing && (
-          <Field label="Alasan koreksi">
+          <PopField label="Alasan koreksi">
             <textarea
+              style={ppInput}
               rows={2}
               required
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
-          </Field>
+          </PopField>
         )}
-        <ErrorNote message={error} />
-        <div className="modal-actions">
-          <button type="button" className="button secondary" onClick={onClose}>
-            Batal
-          </button>
-          <button disabled={busy} className="button primary">
-            {busy
+        <PopError message={error} />
+        <PopActions
+          onCancel={onClose}
+          busy={busy}
+          submitLabel={
+            busy
               ? "Menyimpan…"
               : existing
               ? "Simpan revisi"
-              : "Simpan pengamatan"}
-          </button>
-        </div>
+              : "Simpan pengamatan"
+          }
+        />
       </form>
-    </Modal>
+    </PopupShell>
   );
 }

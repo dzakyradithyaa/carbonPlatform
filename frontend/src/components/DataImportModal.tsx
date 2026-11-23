@@ -1,19 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import {
-  X,
-  FileSpreadsheet,
-  Layers,
-  ScanLine,
-  Upload,
-  CheckCircle2,
-  AlertCircle,
-  Sparkles,
-} from "lucide-react";
+import type { CSSProperties, DragEvent, ReactNode } from "react";
+import { Check, X } from "lucide-react";
 import type { Site, Survey } from "../types";
 import { post } from "../api";
 import { t } from "../theme";
-import { DARK_GREEN, DARK_GREEN_HOVER, DARK_GREEN_TINT } from "./Navbar";
 import {
   formatBytes,
   INITIAL_UPLOAD_STATE,
@@ -22,8 +12,8 @@ import {
   uploadWithProgress,
 } from "./UploadProgress";
 import type { UploadProgressState } from "./UploadProgress";
-import ImportStepper from "./ImportStepper";
 import type { StepState } from "./ImportStepper";
+import { Btn, IconButton, P, Pill, card } from "./panelUi";
 
 type ImportTab = "csv" | "multispectral" | "lidar";
 
@@ -527,6 +517,29 @@ function escapeCsvCell(value: string): string {
   return value;
 }
 
+/** Tabel hasil normalisasi (semua baris), dipakai untuk edit spesies sebelum disimpan. */
+type CsvTable = {
+  headers: string[];
+  records: Record<string, string>[];
+  fileName: string;
+};
+
+function recordsToCsvFile(
+  headers: string[],
+  records: Record<string, string>[],
+  fileName: string
+): File {
+  const lines: string[] = [
+    headers.map(escapeCsvCell).join(","),
+    ...records.map((rec) =>
+      headers.map((col) => escapeCsvCell(rec[col] ?? "")).join(",")
+    ),
+  ];
+  return new File([lines.join("\n")], fileName, {
+    type: "text/csv;charset=utf-8",
+  });
+}
+
 function parseLocalizedNumber(raw: string): number | null {
   let cleaned = raw.replace(/\s+/g, "");
   if (!cleaned) return null;
@@ -551,7 +564,7 @@ function parseLocalizedNumber(raw: string): number | null {
 async function normalizeSpreadsheetFile(
   file: File,
   site: Site
-): Promise<{ file: File; notes: string[] }> {
+): Promise<{ file: File; notes: string[]; table?: CsvTable }> {
   const lowerName = file.name.toLowerCase();
   if (lowerName.endsWith(".geojson") || lowerName.endsWith(".json")) {
     return { file, notes: [] };
@@ -784,55 +797,627 @@ async function normalizeSpreadsheetFile(
     );
   }
 
-  const normalizedLines: string[] = [
-    outputHeaders.map(escapeCsvCell).join(","),
-    ...records.map((rec) =>
-      outputHeaders.map((col) => escapeCsvCell(rec[col] ?? "")).join(",")
-    ),
-  ];
-
   const csvFileName = file.name.replace(/\.(xlsx|xls|ods)$/i, ".csv");
-  const normalizedFile = new File([normalizedLines.join("\n")], csvFileName, {
-    type: "text/csv;charset=utf-8",
-  });
 
-  return { file: normalizedFile, notes: [...new Set(notes)] };
+  return {
+    file: recordsToCsvFile(outputHeaders, records, csvFileName),
+    notes: [...new Set(notes)],
+    table: { headers: outputHeaders, records, fileName: csvFileName },
+  };
 }
 
-const inputStyle: CSSProperties = {
+/* ---------- Komponen tampilan (gaya sama dengan panel kanan) ---------- */
+
+const FOCUS_RING = "0 0 0 3px #d5e8dc";
+
+const inputBase: CSSProperties = {
   width: "100%",
-  height: 34,
-  padding: "0 10px",
+  height: 36,
+  padding: "0 12px",
   boxSizing: "border-box",
-  borderRadius: 7,
-  borderWidth: 1,
-  borderStyle: "solid",
-  borderColor: "#dce0e3",
-  background: "#ffffff",
-  color: "#252b31",
+  borderRadius: 8,
+  border: `1px solid ${P.hairline}`,
+  background: P.surface,
+  color: P.text,
   fontFamily: "inherit",
-  fontSize: 12.5,
+  fontSize: 13.5,
   outline: "none",
+  transition: "border-color 0.15s ease, box-shadow 0.15s ease",
 };
 
-const thStyle: CSSProperties = {
+const focusStyle = (on: boolean): CSSProperties =>
+  on ? { borderColor: P.accent, boxShadow: FOCUS_RING } : {};
+
+const th: CSSProperties = {
   textAlign: "left",
-  padding: "7px 8px",
-  background: "#f4f5f6",
-  color: "#68717a",
-  fontSize: 10,
-  fontWeight: 700,
-  letterSpacing: 0.6,
-  textTransform: "uppercase",
-  borderBottom: "1px solid #eceff2",
+  padding: "8px 14px",
+  background: P.canvas,
+  color: P.text2,
+  fontSize: 12,
+  fontWeight: 600,
 };
 
-const tdStyle: CSSProperties = {
-  padding: "7px 8px",
-  fontSize: 11.5,
-  color: "#252b31",
-  borderBottom: "1px solid #eceff2",
+const td: CSSProperties = {
+  padding: "9px 14px",
+  borderTop: `1px solid ${P.hairline}`,
+  fontSize: 13,
+  color: P.text,
 };
+
+function Field({
+  label,
+  optional,
+  children,
+}: {
+  label: string;
+  optional?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <span style={{ fontSize: 12.5, fontWeight: 600, color: P.text }}>
+        {label}
+        {optional && (
+          <span style={{ fontWeight: 400, color: P.text2 }}> (opsional)</span>
+        )}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function Alert({ children }: { children: ReactNode }) {
+  return (
+    <div
+      role="alert"
+      style={{
+        padding: "10px 14px",
+        borderRadius: 10,
+        background: "#fbe4e1",
+        color: "#a12a1f",
+        fontSize: 13,
+        lineHeight: 1.45,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function Dropzone({
+  title,
+  hint,
+  filled,
+  dragging,
+  disabled,
+  dragHandlers,
+  children,
+}: {
+  title: string;
+  hint: string;
+  filled: boolean;
+  dragging?: boolean;
+  disabled: boolean;
+  dragHandlers?: {
+    onDragOver: (e: DragEvent) => void;
+    onDragLeave: () => void;
+    onDrop: (e: DragEvent) => void;
+  };
+  children: ReactNode;
+}) {
+  return (
+    <label
+      {...dragHandlers}
+      style={{
+        ...card,
+        display: "block",
+        padding: "20px 16px",
+        textAlign: "center",
+        borderColor: filled || dragging ? P.accent : P.hairline,
+        background: dragging ? "#eef5f0" : P.surface,
+        cursor: disabled ? "not-allowed" : "pointer",
+        transition: "border-color 0.15s ease, background-color 0.15s ease",
+      }}
+    >
+      <span
+        style={{
+          display: "block",
+          fontSize: 14,
+          fontWeight: 600,
+          color: disabled ? P.text2 : P.text,
+          wordBreak: "break-all",
+        }}
+      >
+        {title}
+      </span>
+      <span
+        style={{
+          display: "block",
+          marginTop: 3,
+          fontSize: 12.5,
+          lineHeight: 1.45,
+          color: P.text2,
+        }}
+      >
+        {hint}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function Segmented({
+  items,
+  value,
+  disabled,
+  onChange,
+}: {
+  items: [string, string][];
+  value: string;
+  disabled: boolean;
+  onChange: (key: string) => void;
+}) {
+  const [hoverKey, setHoverKey] = useState<string | null>(null);
+  return (
+    <div
+      role="tablist"
+      style={{
+        display: "flex",
+        gap: 2,
+        padding: 2,
+        borderRadius: 10,
+        background: P.track,
+      }}
+    >
+      {items.map(([key, label]) => {
+        const selected = value === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            disabled={disabled}
+            onClick={() => onChange(key)}
+            onMouseEnter={() => setHoverKey(key)}
+            onMouseLeave={() => setHoverKey(null)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 32,
+              border: 0,
+              borderRadius: 8,
+              background: selected
+                ? P.surface
+                : hoverKey === key && !disabled
+                ? P.press
+                : P.track,
+              boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
+              color: selected ? P.text : P.text2,
+              fontFamily: "inherit",
+              fontSize: 12.5,
+              fontWeight: selected ? 600 : 500,
+              whiteSpace: "nowrap",
+              cursor: disabled ? "not-allowed" : "pointer",
+              transition: "background-color 0.15s ease",
+            }}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Tahap impor berupa label status, tanpa lingkaran atau titik. */
+function Steps({ labels, states }: { labels: string[]; states: StepState[] }) {
+  return (
+    <div
+      role="list"
+      aria-label="Tahap impor"
+      style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
+    >
+      {labels.map((label, i) => {
+        const done = states[i] === "done";
+        const active = states[i] === "active";
+        return (
+          <span
+            key={label}
+            role="listitem"
+            aria-current={active ? "step" : undefined}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              height: 26,
+              padding: "0 11px",
+              borderRadius: 999,
+              background: active ? P.accent : done ? "#e3f1e8" : "#ececf0",
+              color: active ? "#ffffff" : done ? "#1e5631" : P.text2,
+              fontSize: 12.5,
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {done && <Check size={13} strokeWidth={2.4} />}
+            {label}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Edit spesies sebelum data disimpan.
+ * Bisa untuk semua baris, untuk baris terpilih (mis. semua batang dari satu tanaman),
+ * atau satu per satu. Perubahan baru dikirim setelah "Terapkan perubahan".
+ */
+function SpeciesEditor({
+  table,
+  draft,
+  dirtyCount,
+  busy,
+  onDraft,
+  onApply,
+}: {
+  table: CsvTable;
+  draft: string[];
+  dirtyCount: number;
+  busy: boolean;
+  onDraft: (next: string[]) => void;
+  onApply: () => void;
+}) {
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [bulk, setBulk] = useState("");
+  const [onlyEmpty, setOnlyEmpty] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [limit, setLimit] = useState(50);
+  const [focused, setFocused] = useState<string | null>(null);
+
+  const total = table.records.length;
+  const q = filter.trim().toLowerCase();
+  const matches: number[] = [];
+  for (let i = 0; i < total; i++) {
+    if (!q) {
+      matches.push(i);
+      continue;
+    }
+    const r = table.records[i];
+    if (
+      (r.tag || "").toLowerCase().includes(q) ||
+      (r.plot || "").toLowerCase().includes(q) ||
+      (draft[i] || "").toLowerCase().includes(q)
+    ) {
+      matches.push(i);
+    }
+  }
+  const shown = matches.slice(0, limit);
+  const allMatchedSelected =
+    matches.length > 0 && matches.every((i) => selected.has(i));
+  const value = bulk.trim();
+  const knownSpecies = Array.from(
+    new Set(draft.map((s) => s.trim()).filter(Boolean))
+  ).slice(0, 30);
+
+  const setMany = (indices: number[]) => {
+    const next = draft.slice();
+    indices.forEach((i) => {
+      next[i] = value;
+    });
+    onDraft(next);
+  };
+
+  const toggleOne = (i: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+
+  const toggleMatches = () =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allMatchedSelected) matches.forEach((i) => next.delete(i));
+      else matches.forEach((i) => next.add(i));
+      return next;
+    });
+
+  const allIndices = table.records.map((_, i) => i);
+
+  return (
+    <div style={card}>
+      <div style={{ padding: "12px 14px 0" }}>
+        <div style={{ fontSize: 14, fontWeight: 600, color: P.text }}>
+          Edit spesies
+        </div>
+        <div
+          style={{
+            marginTop: 2,
+            fontSize: 12.5,
+            lineHeight: 1.45,
+            color: P.text2,
+          }}
+        >
+          Atur satu spesies untuk semua baris, atau centang beberapa baris
+          (misalnya semua batang dari satu tanaman). Setiap baris juga bisa
+          diubah sendiri.
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          padding: "12px 14px",
+        }}
+      >
+        <input
+          list="import-species-options"
+          value={bulk}
+          disabled={busy}
+          onChange={(e) => setBulk(e.target.value)}
+          onFocus={() => setFocused("bulk")}
+          onBlur={() => setFocused(null)}
+          placeholder="Nama spesies, contoh: Calophyllum inophyllum"
+          aria-label="Nama spesies yang diterapkan"
+          style={{ ...inputBase, ...focusStyle(focused === "bulk") }}
+        />
+        <datalist id="import-species-options">
+          {knownSpecies.map((s) => (
+            <option key={s} value={s} />
+          ))}
+        </datalist>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: 8,
+          }}
+        >
+          <Btn
+            size="sm"
+            variant="primary"
+            disabled={!value || busy}
+            onClick={() =>
+              setMany(
+                allIndices.filter((i) => !onlyEmpty || !(draft[i] || "").trim())
+              )
+            }
+          >
+            Terapkan ke semua ({total})
+          </Btn>
+          <Btn
+            size="sm"
+            variant="secondary"
+            disabled={!value || selected.size === 0 || busy}
+            onClick={() => setMany(Array.from(selected))}
+          >
+            Terapkan ke {selected.size} dipilih
+          </Btn>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 12.5,
+              color: P.text2,
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={onlyEmpty}
+              disabled={busy}
+              onChange={(e) => setOnlyEmpty(e.target.checked)}
+              style={{ margin: 0, accentColor: P.accent }}
+            />
+            Hanya yang masih kosong
+          </label>
+        </div>
+        <input
+          value={filter}
+          disabled={busy}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setLimit(50);
+          }}
+          onFocus={() => setFocused("filter")}
+          onBlur={() => setFocused(null)}
+          placeholder="Cari tag, plot, atau spesies"
+          aria-label="Cari baris"
+          style={{ ...inputBase, ...focusStyle(focused === "filter") }}
+        />
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "8px 14px",
+          background: P.canvas,
+          borderTop: `1px solid ${P.hairline}`,
+          fontSize: 12.5,
+          color: P.text2,
+        }}
+      >
+        <label
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            cursor: "pointer",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={allMatchedSelected}
+            disabled={busy || matches.length === 0}
+            onChange={toggleMatches}
+            style={{ margin: 0, accentColor: P.accent }}
+          />
+          Pilih semua yang cocok
+        </label>
+        <span>
+          {matches.length} dari {total} baris
+        </span>
+      </div>
+
+      <div
+        style={{
+          maxHeight: 260,
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+        }}
+      >
+        {shown.length === 0 && (
+          <div style={{ padding: "16px 14px", fontSize: 13, color: P.text2 }}>
+            Tidak ada baris yang cocok.
+          </div>
+        )}
+        {shown.map((i) => {
+          const rec = table.records[i];
+          const changed =
+            (draft[i] || "").trim() !== (rec.species || "").trim();
+          const meta = [
+            rec.plot ? `Plot ${rec.plot}` : "",
+            rec.dbh_cm ? `DBH ${rec.dbh_cm} cm` : "",
+          ]
+            .filter(Boolean)
+            .join(", ");
+          return (
+            <div
+              key={i}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "auto minmax(0, 1fr) minmax(0, 1.5fr)",
+                alignItems: "center",
+                gap: 10,
+                padding: "8px 14px",
+                borderTop: `1px solid ${P.hairline}`,
+                background: P.surface,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={selected.has(i)}
+                disabled={busy}
+                onChange={() => toggleOne(i)}
+                aria-label={`Pilih ${rec.tag}`}
+                style={{ margin: 0, accentColor: P.accent }}
+              />
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    minWidth: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: P.text,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {rec.tag}
+                  </span>
+                  {changed && <Pill tone="amber">Diubah</Pill>}
+                </div>
+                {meta && (
+                  <div style={{ fontSize: 12, color: P.text2 }}>{meta}</div>
+                )}
+              </div>
+              <input
+                list="import-species-options"
+                value={draft[i] || ""}
+                disabled={busy}
+                onChange={(e) => {
+                  const next = draft.slice();
+                  next[i] = e.target.value;
+                  onDraft(next);
+                }}
+                onFocus={() => setFocused(`row-${i}`)}
+                onBlur={() => setFocused(null)}
+                placeholder="Belum ada spesies"
+                aria-label={`Spesies ${rec.tag}`}
+                style={{
+                  ...inputBase,
+                  height: 32,
+                  fontSize: 13,
+                  ...focusStyle(focused === `row-${i}`),
+                }}
+              />
+            </div>
+          );
+        })}
+        {matches.length > shown.length && (
+          <div
+            style={{
+              padding: "10px 14px",
+              borderTop: `1px solid ${P.hairline}`,
+              textAlign: "center",
+            }}
+          >
+            <Btn
+              size="sm"
+              variant="secondary"
+              onClick={() => setLimit((n) => n + 50)}
+            >
+              Tampilkan 50 baris lagi
+            </Btn>
+          </div>
+        )}
+      </div>
+
+      {dirtyCount > 0 && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            padding: "10px 14px",
+            background: P.canvas,
+            borderTop: `1px solid ${P.hairline}`,
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: P.text }}>
+            {dirtyCount} baris diubah, belum diterapkan
+          </span>
+          <span style={{ display: "inline-flex", gap: 8 }}>
+            <Btn
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => onDraft(table.records.map((r) => r.species || ""))}
+            >
+              Batalkan
+            </Btn>
+            <Btn size="sm" variant="primary" disabled={busy} onClick={onApply}>
+              Terapkan perubahan
+            </Btn>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Nama survei/situs kadang memuat tanda "·"; di tampilan ini diganti koma agar tanpa titik. */
+const plainName = (name: string) => name.replace(/\s*[·•]\s*/g, ", ");
 
 export default function DataImportModal({
   site,
@@ -846,9 +1431,6 @@ export default function DataImportModal({
   onSaved: (message: string) => void;
 }) {
   const [tab, setTab] = useState<ImportTab>("csv");
-  const [closeHover, setCloseHover] = useState(false);
-  const [cancelHover, setCancelHover] = useState(false);
-  const [submitHover, setSubmitHover] = useState(false);
   const [focusedField, setFocusedField] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [importDone, setImportDone] = useState(false);
@@ -863,6 +1445,10 @@ export default function DataImportModal({
   const [preview, setPreview] = useState<any | null>(null);
   const [csvCommitBusy, setCsvCommitBusy] = useState(false);
   const [csvError, setCsvError] = useState("");
+  // Tabel hasil normalisasi + draf spesies per baris (untuk edit spesies)
+  const [csvTable, setCsvTable] = useState<CsvTable | null>(null);
+  const [speciesDraft, setSpeciesDraft] = useState<string[]>([]);
+  const [editorKey, setEditorKey] = useState(0);
 
   // State Citra GeoTIFF (.tiff)
   const [tifFile, setTifFile] = useState<File | null>(null);
@@ -884,6 +1470,16 @@ export default function DataImportModal({
   const isUploading = uploadState.phase !== "idle";
   const isBusy = isUploading || csvCommitBusy || importDone;
 
+  const speciesDirtyCount = csvTable
+    ? csvTable.records.reduce(
+        (n, rec, i) =>
+          (speciesDraft[i] || "").trim() !== (rec.species || "").trim()
+            ? n + 1
+            : n,
+        0
+      )
+    : 0;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isBusy) onClose();
@@ -898,37 +1494,81 @@ export default function DataImportModal({
     window.setTimeout(() => onSaved(message), 900);
   }
 
+  function runPreview(file: File, label: string) {
+    const fd = new FormData();
+    fd.append("site_id", site.id);
+    fd.append("survey_id", survey.id);
+    fd.append("file", file);
+
+    return uploadWithProgress<any>({
+      url: "/imports/preview",
+      formData: fd,
+      processingLabel: label,
+      onProgress: setUploadState,
+      onXhrReady: (xhr) => {
+        activeXhrRef.current = xhr;
+      },
+    });
+  }
+
   async function handleCsvSelected(selected: File | null) {
     setCsvError("");
     setPreview(null);
     setConversionNotes([]);
+    setCsvTable(null);
+    setSpeciesDraft([]);
+    setEditorKey((k) => k + 1);
     setCsvFile(selected);
     if (!selected) return;
 
     try {
-      const { file: normalizedFile, notes } = await normalizeSpreadsheetFile(
-        selected,
-        site
-      );
+      const {
+        file: normalizedFile,
+        notes,
+        table,
+      } = await normalizeSpreadsheetFile(selected, site);
       setConversionNotes(notes);
+      if (table) {
+        setCsvTable(table);
+        setSpeciesDraft(table.records.map((rec) => rec.species || ""));
+      }
 
-      const fd = new FormData();
-      fd.append("site_id", site.id);
-      fd.append("survey_id", survey.id);
-      fd.append("file", normalizedFile);
-
-      const res = await uploadWithProgress<any>({
-        url: "/imports/preview",
-        formData: fd,
-        processingLabel: "Memvalidasi koordinat & kolom data…",
-        onProgress: setUploadState,
-        onXhrReady: (xhr) => {
-          activeXhrRef.current = xhr;
-        },
-      });
+      const res = await runPreview(
+        normalizedFile,
+        "Memvalidasi koordinat & kolom data…"
+      );
       setPreview(res);
     } catch (e: any) {
       setCsvError(e?.message || "Gagal membaca berkas Excel / CSV.");
+    } finally {
+      activeXhrRef.current = null;
+    }
+  }
+
+  // Kirim ulang tabel dengan spesies yang sudah diedit, lalu segarkan pratinjau
+  async function applySpeciesEdits() {
+    if (!csvTable) return;
+    setCsvError("");
+    const nextRecords = csvTable.records.map((rec, i) => ({
+      ...rec,
+      species: (speciesDraft[i] || "").trim(),
+    }));
+    const hasSpeciesColumn = csvTable.headers.includes("species");
+    const headers =
+      hasSpeciesColumn || !nextRecords.some((rec) => rec.species)
+        ? csvTable.headers
+        : [...csvTable.headers, "species"];
+
+    try {
+      const res = await runPreview(
+        recordsToCsvFile(headers, nextRecords, csvTable.fileName),
+        "Memperbarui pratinjau dengan spesies baru…"
+      );
+      setPreview(res);
+      setCsvTable({ ...csvTable, headers, records: nextRecords });
+      setSpeciesDraft(nextRecords.map((rec) => rec.species));
+    } catch (e: any) {
+      setCsvError(e?.message || "Gagal menerapkan perubahan spesies.");
     } finally {
       activeXhrRef.current = null;
     }
@@ -1024,7 +1664,8 @@ export default function DataImportModal({
   const canCommitCsv =
     Boolean(preview?.id) &&
     previewRows.length > 0 &&
-    previewErrors.length === 0;
+    previewErrors.length === 0 &&
+    speciesDirtyCount === 0;
 
   const canSubmit =
     tab === "csv"
@@ -1056,21 +1697,24 @@ export default function DataImportModal({
       : ["active", "pending", "pending"]
     : null;
 
-  const fieldFocusStyle = (name: string): CSSProperties =>
-    focusedField === name
-      ? {
-          borderColor: DARK_GREEN,
-          boxShadow: "0 0 0 3px rgba(30, 86, 49, 0.12)",
-        }
-      : {};
+  const tabItems: [ImportTab, string][] = [
+    ["csv", "Excel / CSV Pohon"],
+    ["multispectral", "GeoTIFF (.tiff)"],
+    ["lidar", "LiDAR 3D"],
+  ];
+
+  const fieldFocus = (name: string) => focusStyle(focusedField === name);
+  const focusProps = (name: string) => ({
+    onFocus: () => setFocusedField(name),
+    onBlur: () => setFocusedField(null),
+  });
 
   return (
     <div
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(25, 25, 25, 0.42)",
-        backdropFilter: "blur(2px)",
+        background: "rgba(0, 0, 0, 0.4)",
         display: "grid",
         placeItems: "center",
         padding: 16,
@@ -1087,27 +1731,27 @@ export default function DataImportModal({
         aria-labelledby="import-modal-title"
         style={{
           width: "100%",
-          maxWidth: 440,
+          maxWidth: 520,
           maxHeight: "88vh",
           display: "flex",
           flexDirection: "column",
-          background: "#ffffff",
-          borderRadius: 10,
-          border: "1px solid #dfe3e7",
-          boxShadow: "0 12px 32px rgba(25, 25, 25, 0.16)",
+          background: P.canvas,
+          borderRadius: 14,
+          border: `1px solid ${P.hairline}`,
+          boxShadow: "0 16px 40px rgba(0, 0, 0, 0.2)",
           overflow: "hidden",
         }}
       >
-        {/* Header Putih Selaras */}
+        {/* Header */}
         <div
           style={{
             display: "flex",
-            alignItems: "center",
+            alignItems: "flex-start",
             justifyContent: "space-between",
             gap: 12,
-            padding: "13px 16px",
-            background: "#ffffff",
-            borderBottom: "1px solid #eceff2",
+            flex: "none",
+            padding: "16px 10px 12px 16px",
+            background: P.canvas,
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -1115,106 +1759,60 @@ export default function DataImportModal({
               id="import-modal-title"
               style={{
                 margin: 0,
-                fontSize: 14,
-                fontWeight: 700,
-                color: "#191919",
+                fontSize: 17,
+                fontWeight: 600,
+                letterSpacing: -0.2,
+                color: P.text,
               }}
             >
               Impor Data
             </h2>
             <div
               style={{
-                fontSize: 11.5,
-                color: "#68717a",
                 marginTop: 2,
+                fontSize: 12.5,
+                color: P.text2,
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
               }}
             >
-              {site.name} · {survey.name}
+              Survei {plainName(survey.name)} di {plainName(site.name)}
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isBusy}
-            aria-label="Tutup"
-            onMouseEnter={() => setCloseHover(true)}
-            onMouseLeave={() => setCloseHover(false)}
-            style={{
-              width: 28,
-              height: 28,
-              flex: "none",
-              display: "grid",
-              placeItems: "center",
-              border: 0,
-              borderRadius: 6,
-              background: closeHover ? "#f4f6f5" : "transparent",
-              color: closeHover ? "#191919" : "#68717a",
-              cursor: isBusy ? "not-allowed" : "pointer",
-            }}
-          >
-            <X size={16} />
-          </button>
+          {isBusy ? (
+            <span style={{ width: 36, flex: "none" }} />
+          ) : (
+            <IconButton title="Tutup" onClick={onClose}>
+              <X size={16} />
+            </IconButton>
+          )}
         </div>
 
-        {/* Tab Navigasi */}
+        {/* Tab */}
         <div
-          style={{
-            display: "flex",
-            gap: 14,
-            padding: "0 16px",
-            background: "#f7f8f9",
-            borderBottom: "1px solid #eceff2",
-          }}
+          style={{ flex: "none", padding: "0 16px 12px", background: P.canvas }}
         >
-          {(
-            [
-              ["csv", "Excel / CSV Pohon", FileSpreadsheet],
-              ["multispectral", "GeoTIFF (.tiff)", Layers],
-              ["lidar", "LiDAR 3D", ScanLine],
-            ] as const
-          ).map(([key, label, Icon]) => {
-            const active = tab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                disabled={isBusy}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "9px 2px",
-                  border: 0,
-                  borderBottom: `2px solid ${
-                    active ? DARK_GREEN : "transparent"
-                  }`,
-                  background: "transparent",
-                  color: active ? DARK_GREEN : "#68717a",
-                  fontFamily: "inherit",
-                  fontSize: 12.5,
-                  fontWeight: active ? 700 : 500,
-                  cursor: isBusy ? "not-allowed" : "pointer",
-                }}
-              >
-                <Icon size={14} />
-                <span>{label}</span>
-              </button>
-            );
-          })}
+          <Segmented
+            items={tabItems}
+            value={tab}
+            disabled={isBusy}
+            onChange={(key) => setTab(key as ImportTab)}
+          />
         </div>
 
         {/* Konten */}
         <div
           style={{
-            padding: 16,
+            flex: "1 1 auto",
+            minHeight: 0,
+            padding: "0 16px 16px",
             overflowY: "auto",
-            display: "flex",
-            flexDirection: "column",
+            overscrollBehavior: "contain",
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1fr)",
+            gridAutoRows: "max-content",
+            alignContent: "start",
             gap: 12,
           }}
         >
@@ -1223,62 +1821,35 @@ export default function DataImportModal({
             onCancel={() => activeXhrRef.current?.abort()}
           />
 
-          {stepStates && (
-            <ImportStepper labels={stepLabels} states={stepStates} />
-          )}
+          {stepStates && <Steps labels={stepLabels} states={stepStates} />}
 
           {tab === "csv" && (
             <>
-              <label
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (!isBusy) setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  if (isBusy) return;
-                  const dropped = e.dataTransfer.files?.[0] ?? null;
-                  if (dropped) handleCsvSelected(dropped);
-                }}
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  padding: "16px 12px",
-                  borderRadius: 8,
-                  border: `1.5px dashed ${
-                    csvFile || dragActive ? DARK_GREEN : "#d0d6dc"
-                  }`,
-                  background:
-                    csvFile || dragActive ? DARK_GREEN_TINT : "#fafbfb",
-                  cursor: isBusy ? "not-allowed" : "pointer",
-                  textAlign: "center",
-                  opacity: isBusy ? 0.65 : 1,
-                  transition:
-                    "border-color 0.15s ease, background-color 0.15s ease",
+              <Dropzone
+                title={
+                  csvFile
+                    ? `${csvFile.name} (${formatBytes(csvFile.size)})`
+                    : "Pilih atau seret berkas Excel (.xlsx), CSV, atau GeoJSON"
+                }
+                hint="Otomatis konversi Excel, UTM → Lat/Lon, keliling → DBH & tag duplikat"
+                filled={Boolean(csvFile)}
+                dragging={dragActive}
+                disabled={isBusy}
+                dragHandlers={{
+                  onDragOver: (e) => {
+                    e.preventDefault();
+                    if (!isBusy) setDragActive(true);
+                  },
+                  onDragLeave: () => setDragActive(false),
+                  onDrop: (e) => {
+                    e.preventDefault();
+                    setDragActive(false);
+                    if (isBusy) return;
+                    const dropped = e.dataTransfer.files?.[0] ?? null;
+                    if (dropped) handleCsvSelected(dropped);
+                  },
                 }}
               >
-                <Upload size={18} style={{ color: DARK_GREEN }} />
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "#191919",
-                    wordBreak: "break-all",
-                  }}
-                >
-                  {csvFile
-                    ? `${csvFile.name} (${formatBytes(csvFile.size)})`
-                    : "Pilih atau seret berkas Excel (.xlsx), CSV, atau GeoJSON"}
-                </span>
-                <span style={{ fontSize: 11, color: "#68717a" }}>
-                  Otomatis konversi Excel, UTM → Lat/Lon, keliling → DBH & tag
-                  duplikat
-                </span>
                 <input
                   type="file"
                   accept=".xlsx,.xls,.ods,.csv,.geojson,.json"
@@ -1288,101 +1859,61 @@ export default function DataImportModal({
                   }
                   style={{ display: "none" }}
                 />
-              </label>
+              </Dropzone>
 
               {conversionNotes.length > 0 && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 7,
-                    padding: "8px 10px",
-                    borderRadius: 7,
-                    background: DARK_GREEN_TINT,
-                    border: "1px solid #cce3d4",
-                    color: DARK_GREEN,
-                    fontSize: 11.5,
-                  }}
-                >
-                  <Sparkles
-                    size={14}
-                    style={{ flex: "none", marginTop: 1.5 }}
-                  />
-                  <span>
-                    <strong>Konversi otomatis:</strong>{" "}
+                <div style={{ ...card, padding: "12px 14px" }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: P.text }}>
+                    Konversi otomatis
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 2,
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                      color: P.text2,
+                    }}
+                  >
                     {conversionNotes.join(", ")}
-                  </span>
+                  </div>
                 </div>
               )}
 
-              {csvError && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 7,
-                    padding: "8px 10px",
-                    borderRadius: 7,
-                    background: "#fef2f2",
-                    border: "1px solid #fecaca",
-                    color: "#991b1b",
-                    fontSize: 12,
-                  }}
-                >
-                  <AlertCircle
-                    size={14}
-                    style={{ flex: "none", marginTop: 2 }}
-                  />
-                  <span>{csvError}</span>
-                </div>
-              )}
+              {csvError && <Alert>{csvError}</Alert>}
 
               {preview && (
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                    borderRadius: 8,
-                    border: "1px solid #eceff2",
-                    overflow: "hidden",
-                  }}
-                >
+                <div style={card}>
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      gap: 6,
-                      padding: "8px 10px",
-                      background: "#fafbfb",
-                      borderBottom: "1px solid #eceff2",
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: previewErrors.length ? "#991b1b" : DARK_GREEN,
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "10px 14px",
                     }}
                   >
-                    {previewErrors.length ? (
-                      <AlertCircle size={14} />
-                    ) : (
-                      <CheckCircle2 size={14} />
-                    )}
-                    <span>
+                    <span
+                      style={{ fontSize: 13.5, fontWeight: 600, color: P.text }}
+                    >
                       {preview.valid_rows ?? previewRows.length} baris valid
-                      {previewErrors.length > 0
-                        ? ` · ${previewErrors.length} galat`
-                        : ""}
                     </span>
+                    {previewErrors.length > 0 ? (
+                      <Pill tone="red">{previewErrors.length} galat</Pill>
+                    ) : (
+                      <Pill tone="green">Tidak ada galat</Pill>
+                    )}
                   </div>
 
                   {previewErrors.length > 0 && (
                     <div
                       style={{
-                        maxHeight: 90,
+                        maxHeight: 96,
                         overflowY: "auto",
-                        padding: "6px 10px",
-                        background: "#fef2f2",
-                        color: "#991b1b",
-                        fontSize: 11,
+                        padding: "8px 14px",
+                        background: "#fbe4e1",
+                        color: "#a12a1f",
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
                       }}
                     >
                       {previewErrors.slice(0, 10).map((err: any, i: number) => (
@@ -1394,19 +1925,16 @@ export default function DataImportModal({
                   )}
 
                   {previewRows.length > 0 && (
-                    <div style={{ maxHeight: 145, overflow: "auto" }}>
+                    <div style={{ overflowX: "auto" }}>
                       <table
-                        style={{
-                          width: "100%",
-                          borderCollapse: "collapse",
-                        }}
+                        style={{ width: "100%", borderCollapse: "collapse" }}
                       >
                         <thead>
                           <tr>
-                            <th style={thStyle}>Tag</th>
-                            <th style={thStyle}>Spesies</th>
-                            <th style={thStyle}>DBH</th>
-                            <th style={thStyle}>Karbon</th>
+                            <th style={th}>Tag</th>
+                            <th style={th}>Spesies</th>
+                            <th style={th}>DBH</th>
+                            <th style={th}>Karbon</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1417,15 +1945,19 @@ export default function DataImportModal({
                               const obs = r.observation || {};
                               return (
                                 <tr key={idx}>
-                                  <td style={{ ...tdStyle, fontWeight: 600 }}>
+                                  <td style={{ ...td, fontWeight: 600 }}>
                                     {tree.tag}
                                   </td>
-                                  <td style={tdStyle}>{tree.species || "—"}</td>
-                                  <td style={tdStyle}>{obs.dbh_cm ?? "—"}</td>
-                                  <td style={tdStyle}>
+                                  <td style={td}>
+                                    {tree.species || "Belum ada"}
+                                  </td>
+                                  <td style={td}>
+                                    {obs.dbh_cm ?? "Belum ada"}
+                                  </td>
+                                  <td style={td}>
                                     {r.carbon_kg != null
                                       ? `${r.carbon_kg} kg`
-                                      : "—"}
+                                      : "Belum ada"}
                                   </td>
                                 </tr>
                               );
@@ -1436,43 +1968,46 @@ export default function DataImportModal({
                   )}
                 </div>
               )}
+
+              {preview && csvTable && csvTable.records.length > 0 && (
+                <SpeciesEditor
+                  key={editorKey}
+                  table={csvTable}
+                  draft={speciesDraft}
+                  dirtyCount={speciesDirtyCount}
+                  busy={isBusy}
+                  onDraft={setSpeciesDraft}
+                  onApply={applySpeciesEdits}
+                />
+              )}
+
+              {preview && !csvTable && (
+                <p
+                  style={{
+                    margin: "0 4px",
+                    fontSize: 12.5,
+                    lineHeight: 1.5,
+                    color: P.text2,
+                  }}
+                >
+                  Edit spesies tersedia untuk berkas Excel atau CSV.
+                </p>
+              )}
             </>
           )}
 
           {tab === "multispectral" && (
             <>
-              <label
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  padding: "16px 12px",
-                  borderRadius: 8,
-                  border: `1.5px dashed ${tifFile ? DARK_GREEN : "#d0d6dc"}`,
-                  background: tifFile ? DARK_GREEN_TINT : "#fafbfb",
-                  cursor: isBusy ? "not-allowed" : "pointer",
-                  textAlign: "center",
-                  opacity: isBusy ? 0.65 : 1,
-                }}
-              >
-                <Layers size={18} style={{ color: DARK_GREEN }} />
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "#191919",
-                    wordBreak: "break-all",
-                  }}
-                >
-                  {tifFile
+              <Dropzone
+                title={
+                  tifFile
                     ? `${tifFile.name} (${formatBytes(tifFile.size)})`
-                    : "Pilih berkas GeoTIFF (.tif / .tiff)"}
-                </span>
-                <span style={{ fontSize: 11, color: "#68717a" }}>
-                  Maks. 3 GB
-                </span>
+                    : "Pilih berkas GeoTIFF (.tif / .tiff)"
+                }
+                hint="Maks. 3 GB"
+                filled={Boolean(tifFile)}
+                disabled={isBusy}
+              >
                 <input
                   type="file"
                   accept=".tif,.tiff,image/tiff"
@@ -1487,150 +2022,67 @@ export default function DataImportModal({
                   }}
                   style={{ display: "none" }}
                 />
-              </label>
+              </Dropzone>
 
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                <label
-                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
+              <div style={{ ...card, padding: 14 }}>
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
                 >
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: "#3e454c",
-                    }}
-                  >
-                    Nama Layer
-                  </span>
-                  <input
-                    value={layerName}
-                    disabled={isBusy}
-                    onChange={(e) => setLayerName(e.target.value)}
-                    onFocus={() => setFocusedField("layerName")}
-                    onBlur={() => setFocusedField(null)}
-                    placeholder="Ortomosaik Multispektral"
-                    style={{ ...inputStyle, ...fieldFocusStyle("layerName") }}
-                  />
-                </label>
+                  <Field label="Nama Layer">
+                    <input
+                      value={layerName}
+                      disabled={isBusy}
+                      onChange={(e) => setLayerName(e.target.value)}
+                      {...focusProps("layerName")}
+                      placeholder="Ortomosaik Multispektral"
+                      style={{ ...inputBase, ...fieldFocus("layerName") }}
+                    />
+                  </Field>
 
-                <label
-                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                >
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: "#3e454c",
-                    }}
-                  >
-                    Komposit Band
-                  </span>
-                  <select
-                    value={composite}
-                    disabled={isBusy}
-                    onChange={(e) => setComposite(e.target.value)}
-                    onFocus={() => setFocusedField("composite")}
-                    onBlur={() => setFocusedField(null)}
-                    style={{ ...inputStyle, ...fieldFocusStyle("composite") }}
-                  >
-                    <option value="rgb">True Color (RGB)</option>
-                    <option value="cir">Color Infrared (NIR-R-G)</option>
-                    <option value="ndvi">Indeks Vegetasi (NDVI)</option>
-                    <option value="ndre">Red-Edge (NDRE)</option>
-                  </select>
-                </label>
+                  <Field label="Komposit Band">
+                    <select
+                      value={composite}
+                      disabled={isBusy}
+                      onChange={(e) => setComposite(e.target.value)}
+                      {...focusProps("composite")}
+                      style={{ ...inputBase, ...fieldFocus("composite") }}
+                    >
+                      <option value="rgb">True Color (RGB)</option>
+                      <option value="cir">Color Infrared (NIR-R-G)</option>
+                      <option value="ndvi">Indeks Vegetasi (NDVI)</option>
+                      <option value="ndre">Red-Edge (NDRE)</option>
+                    </select>
+                  </Field>
 
-                <label
-                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                >
-                  <span
-                    style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: "#3e454c",
-                    }}
-                  >
-                    CRS Sumber{" "}
-                    <span style={{ fontWeight: 400, color: "#78818a" }}>
-                      (opsional)
-                    </span>
-                  </span>
-                  <input
-                    value={crs}
-                    disabled={isBusy}
-                    onChange={(e) => setCrs(e.target.value)}
-                    onFocus={() => setFocusedField("crs")}
-                    onBlur={() => setFocusedField(null)}
-                    placeholder="Otomatis dari tag GeoTIFF / EPSG:32749"
-                    style={{ ...inputStyle, ...fieldFocusStyle("crs") }}
-                  />
-                </label>
+                  <Field label="CRS Sumber" optional>
+                    <input
+                      value={crs}
+                      disabled={isBusy}
+                      onChange={(e) => setCrs(e.target.value)}
+                      {...focusProps("crs")}
+                      placeholder="Otomatis dari tag GeoTIFF / EPSG:32749"
+                      style={{ ...inputBase, ...fieldFocus("crs") }}
+                    />
+                  </Field>
+                </div>
               </div>
 
-              {tifError && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 7,
-                    padding: "8px 10px",
-                    borderRadius: 7,
-                    background: "#fef2f2",
-                    border: "1px solid #fecaca",
-                    color: "#991b1b",
-                    fontSize: 12,
-                  }}
-                >
-                  <AlertCircle
-                    size={14}
-                    style={{ flex: "none", marginTop: 2 }}
-                  />
-                  <span>{tifError}</span>
-                </div>
-              )}
+              {tifError && <Alert>{tifError}</Alert>}
             </>
           )}
 
           {tab === "lidar" && (
             <>
-              <label
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  padding: "16px 12px",
-                  borderRadius: 8,
-                  border: `1.5px dashed ${lidarFile ? DARK_GREEN : "#d0d6dc"}`,
-                  background: lidarFile ? DARK_GREEN_TINT : "#fafbfb",
-                  cursor: isBusy ? "not-allowed" : "pointer",
-                  textAlign: "center",
-                  opacity: isBusy ? 0.65 : 1,
-                }}
-              >
-                <ScanLine size={18} style={{ color: DARK_GREEN }} />
-                <span
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: "#191919",
-                    wordBreak: "break-all",
-                  }}
-                >
-                  {lidarFile
+              <Dropzone
+                title={
+                  lidarFile
                     ? `${lidarFile.name} (${formatBytes(lidarFile.size)})`
-                    : "Pilih berkas LiDAR (.las, .laz, .csv)"}
-                </span>
-                <span style={{ fontSize: 11, color: "#68717a" }}>
-                  Maks. 3 GB
-                </span>
+                    : "Pilih berkas LiDAR (.las, .laz, .csv)"
+                }
+                hint="Maks. 3 GB"
+                filled={Boolean(lidarFile)}
+                disabled={isBusy}
+              >
                 <input
                   type="file"
                   accept=".las,.laz,.csv"
@@ -1645,141 +2097,77 @@ export default function DataImportModal({
                   }}
                   style={{ display: "none" }}
                 />
-              </label>
+              </Dropzone>
 
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                <label
-                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
+              <div style={{ ...card, padding: 14 }}>
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
                 >
-                  <span
+                  <Field label="Nama Pemindaian">
+                    <input
+                      value={scanName}
+                      disabled={isBusy}
+                      onChange={(e) => setScanName(e.target.value)}
+                      {...focusProps("scanName")}
+                      placeholder="Contoh: LiDAR Blok A"
+                      style={{ ...inputBase, ...fieldFocus("scanName") }}
+                    />
+                  </Field>
+
+                  <div
                     style={{
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: "#3e454c",
+                      display: "grid",
+                      gridTemplateColumns: "1fr 120px",
+                      gap: 10,
                     }}
                   >
-                    Nama Pemindaian
-                  </span>
-                  <input
-                    value={scanName}
-                    disabled={isBusy}
-                    onChange={(e) => setScanName(e.target.value)}
-                    onFocus={() => setFocusedField("scanName")}
-                    onBlur={() => setFocusedField(null)}
-                    placeholder="Contoh: LiDAR Blok A"
-                    style={{ ...inputStyle, ...fieldFocusStyle("scanName") }}
-                  />
-                </label>
+                    <Field label="Sistem Koordinat">
+                      <select
+                        value={coordState}
+                        disabled={isBusy}
+                        onChange={(e) =>
+                          setCoordState(
+                            e.target.value as "referenced" | "local"
+                          )
+                        }
+                        {...focusProps("coordState")}
+                        style={{ ...inputBase, ...fieldFocus("coordState") }}
+                      >
+                        <option value="referenced">Tereferensi (CRS)</option>
+                        <option value="local">Koordinat Lokal</option>
+                      </select>
+                    </Field>
 
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 90px",
-                    gap: 8,
-                  }}
-                >
-                  <label
-                    style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: "#3e454c",
-                      }}
-                    >
-                      Sistem Koordinat
-                    </span>
-                    <select
-                      value={coordState}
-                      disabled={isBusy}
-                      onChange={(e) =>
-                        setCoordState(e.target.value as "referenced" | "local")
-                      }
-                      style={inputStyle}
-                    >
-                      <option value="referenced">Tereferensi (CRS)</option>
-                      <option value="local">Koordinat Lokal</option>
-                    </select>
-                  </label>
+                    <Field label="Satuan">
+                      <select
+                        value={lidarUnits}
+                        disabled={isBusy}
+                        onChange={(e) => setLidarUnits(e.target.value)}
+                        {...focusProps("lidarUnits")}
+                        style={{ ...inputBase, ...fieldFocus("lidarUnits") }}
+                      >
+                        <option value="m">Meter (m)</option>
+                        <option value="ft">Feet (ft)</option>
+                      </select>
+                    </Field>
+                  </div>
 
-                  <label
-                    style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: "#3e454c",
-                      }}
-                    >
-                      Satuan
-                    </span>
-                    <select
-                      value={lidarUnits}
-                      disabled={isBusy}
-                      onChange={(e) => setLidarUnits(e.target.value)}
-                      style={inputStyle}
-                    >
-                      <option value="m">Meter (m)</option>
-                      <option value="ft">Feet (ft)</option>
-                    </select>
-                  </label>
+                  {coordState === "referenced" && (
+                    <Field label="Kode CRS">
+                      <input
+                        value={lidarCrs}
+                        disabled={isBusy}
+                        onChange={(e) => setLidarCrs(e.target.value)}
+                        {...focusProps("lidarCrs")}
+                        placeholder="EPSG:32749"
+                        style={{ ...inputBase, ...fieldFocus("lidarCrs") }}
+                      />
+                    </Field>
+                  )}
                 </div>
-
-                {coordState === "referenced" && (
-                  <label
-                    style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: "#3e454c",
-                      }}
-                    >
-                      Kode CRS
-                    </span>
-                    <input
-                      value={lidarCrs}
-                      disabled={isBusy}
-                      onChange={(e) => setLidarCrs(e.target.value)}
-                      onFocus={() => setFocusedField("lidarCrs")}
-                      onBlur={() => setFocusedField(null)}
-                      placeholder="EPSG:32749"
-                      style={{ ...inputStyle, ...fieldFocusStyle("lidarCrs") }}
-                    />
-                  </label>
-                )}
               </div>
 
-              {lidarError && (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 7,
-                    padding: "8px 10px",
-                    borderRadius: 7,
-                    background: "#fef2f2",
-                    border: "1px solid #fecaca",
-                    color: "#991b1b",
-                    fontSize: 12,
-                  }}
-                >
-                  <AlertCircle
-                    size={14}
-                    style={{ flex: "none", marginTop: 2 }}
-                  />
-                  <span>{lidarError}</span>
-                </div>
-              )}
+              {lidarError && <Alert>{lidarError}</Alert>}
             </>
           )}
         </div>
@@ -1788,37 +2176,32 @@ export default function DataImportModal({
         <div
           style={{
             display: "flex",
+            alignItems: "center",
             justifyContent: "flex-end",
             gap: 8,
-            padding: "11px 16px",
-            background: "#fafbfb",
-            borderTop: "1px solid #eceff2",
+            flex: "none",
+            padding: "12px 16px",
+            background: P.canvas,
+            borderTop: `1px solid ${P.hairline}`,
           }}
         >
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isBusy}
-            onMouseEnter={() => setCancelHover(true)}
-            onMouseLeave={() => setCancelHover(false)}
-            style={{
-              height: 34,
-              padding: "0 14px",
-              borderRadius: 7,
-              border: "1px solid #d5dbe0",
-              background: cancelHover ? "#f4f6f5" : "#ffffff",
-              color: "#252b31",
-              fontFamily: "inherit",
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: isBusy ? "not-allowed" : "pointer",
-            }}
-          >
+          {tab === "csv" && speciesDirtyCount > 0 && !isBusy && (
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 12.5,
+                color: P.text2,
+              }}
+            >
+              Terapkan perubahan spesies dulu sebelum menyimpan.
+            </span>
+          )}
+          <Btn variant="secondary" disabled={isBusy} onClick={onClose}>
             Batal
-          </button>
-
-          <button
-            type="button"
+          </Btn>
+          <Btn
+            variant="primary"
             disabled={!canSubmit || isBusy}
             onClick={
               tab === "csv"
@@ -1827,24 +2210,6 @@ export default function DataImportModal({
                 ? commitMultispectralUpload
                 : commitLidarUpload
             }
-            onMouseEnter={() => setSubmitHover(true)}
-            onMouseLeave={() => setSubmitHover(false)}
-            style={{
-              height: 34,
-              padding: "0 14px",
-              borderRadius: 7,
-              border: `1px solid ${canSubmit ? "#2a7543" : "#d5dbe0"}`,
-              background: !canSubmit
-                ? "#d1d5db"
-                : submitHover
-                ? DARK_GREEN_HOVER
-                : DARK_GREEN,
-              color: "#ffffff",
-              fontFamily: "inherit",
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: canSubmit && !isBusy ? "pointer" : "not-allowed",
-            }}
           >
             {isBusy
               ? "Memproses…"
@@ -1853,7 +2218,7 @@ export default function DataImportModal({
               : tab === "multispectral"
               ? "Pasang ke Peta"
               : "Unggah LiDAR"}
-          </button>
+          </Btn>
         </div>
       </div>
     </div>

@@ -2,14 +2,14 @@ import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import { Leaf, Check, X, Trees, ArrowUpRight } from "lucide-react";
 import { api, post, query, ApiError } from "./api";
 import type { Bootstrap, Tree, Scan } from "./types";
-import { ErrorNote, Modal, Spinner } from "./components/UI";
+import { ErrorNote, Spinner } from "./components/UI";
+import { PopupShell, PP } from "./components/popupUi";
 import Login from "./components/Login";
 import TreeEditor from "./components/TreeEditor";
 import Navbar, {
   Sidebar,
   DARK_GREEN,
   DARK_GREEN_HOVER,
-  DARK_GREEN_TINT,
 } from "./components/Navbar";
 import MapPage, { MapToolbar } from "./components/MapPage";
 import DataPage, { ImportModal } from "./components/DataPage";
@@ -539,7 +539,7 @@ export default function App() {
       )}
 
       {dialog?.type === "candidates" && (
-        <Modal
+        <PopupShell
           title="Pilih pohon pada lokasi ini"
           onClose={() => setDialog(null)}
         >
@@ -548,7 +548,7 @@ export default function App() {
             return (
               <button
                 key={id}
-                className="candidate-option"
+                type="button"
                 onMouseEnter={() => setHoveredCandidate(id)}
                 onMouseLeave={() => setHoveredCandidate(null)}
                 onClick={() => {
@@ -556,18 +556,32 @@ export default function App() {
                   setDialog(null);
                 }}
                 style={{
-                  background: hovered ? DARK_GREEN_TINT : undefined,
-                  color: hovered ? DARK_GREEN : undefined,
-                  transition: "background-color 0.15s ease, color 0.15s ease",
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  marginBottom: 6,
+                  padding: "6px 8px",
+                  border: `1px solid ${PP.border}`,
+                  borderRadius: 6,
+                  background: hovered ? PP.soft : PP.surface,
+                  color: PP.text,
+                  fontFamily: "inherit",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  textAlign: "left",
+                  cursor: "pointer",
                 }}
               >
-                <Trees size={20} style={{ color: DARK_GREEN }} />
-                <span>{trees.find((t) => t.id === id)?.tag}</span>
-                <ArrowUpRight size={17} />
+                <Trees size={14} style={{ color: PP.accent }} />
+                <span style={{ flex: 1 }}>
+                  {trees.find((t) => t.id === id)?.tag}
+                </span>
+                <ArrowUpRight size={14} style={{ color: PP.text2 }} />
               </button>
             );
           })}
-        </Modal>
+        </PopupShell>
       )}
     </div>
   );
