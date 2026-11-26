@@ -40,7 +40,7 @@ export default function App() {
     [condition, setCondition] = useState(""),
     [reviewStatus, setReviewStatus] = useState(""),
     [plot, setPlot] = useState(""),
-    [colorMode, setColorMode] = useState("condition"),
+    [colorMode, setColorMode] = useState("plot_grid"),
     [mode, setMode] = useState("map"),
     [showFilters, setShowFilters] = useState(false),
     [showTable, setShowTable] = useState(false),

@@ -112,6 +112,12 @@ const td: CSSProperties = {
   borderBottom: `1px solid ${t.line}`,
 };
 
+function isOrthophotoLayer(layer: any): boolean {
+  return /ortho|orthophoto|true.?color|rgb/i.test(
+    `${layer?.name || ""} ${layer?.composite || ""} ${layer?.type || ""}`
+  );
+}
+
 function getAuthHeaders(): Record<string, string> {
   if (typeof window === "undefined") return {};
   for (const key of [
@@ -1238,6 +1244,16 @@ export function MapToolbar(
 
 export default function MapPage(p: Props) {
   const isTablet = useIsCompact(900);
+  const [selectedPlotId, setSelectedPlotId] = useState<string | null>(null);
+  useEffect(() => {
+    setSelectedPlotId(null);
+  }, [p.surveyId]);
+  const selectPlot = (id: string | null, fromTree = false) => {
+    setSelectedPlotId(id);
+    // Klik area plot memilih plot secara mandiri. Klik pohon boleh sekaligus
+    // menandai plot induknya tanpa menutup detail pohon yang baru dipilih.
+    if (id && !fromTree) p.setSelectedId(null);
+  };
 
   // Ukuran area peta (bukan layar): panel kanan dan laci inventaris menyesuaikan
   // lebar area peta, jadi saat split dengan LiDAR keduanya hanya ada di sisi peta.
@@ -1334,13 +1350,23 @@ export default function MapPage(p: Props) {
             setMultispectralFocusSeq((n) => n + 1);
           }
         } else {
-          // Fallback jika backend menyimpan raster ke daftar p.layers
-          const fallbackLayer = p.layers.find(
+          // Fallback jika backend menyimpan GeoTIFF sebagai layer umum.
+          // Prioritaskan orthophoto/RGB agar foto udara tetap menjadi dasar peta.
+          const rasterLayers = p.layers.filter(
             (l) =>
               (l.survey_id === p.surveyId || !l.survey_id) &&
               Boolean(l.tile_url)
           );
+          const fallbackLayer =
+            rasterLayers.find(isOrthophotoLayer) || rasterLayers[0];
           setMultispectral(fallbackLayer || null);
+          if (fallbackLayer) {
+            setShowMultispectral(true);
+            if (justImportedTiffRef.current) {
+              justImportedTiffRef.current = false;
+              setMultispectralFocusSeq((n) => n + 1);
+            }
+          }
         }
       })
       .catch(() => {
@@ -1372,8 +1398,14 @@ export default function MapPage(p: Props) {
 
   const activeMs =
     msLayers.find((layer) => layerKey(layer) === msLayerKey) ||
+    msLayers.find(isOrthophotoLayer) ||
     msLayers[0] ||
     null;
+
+  // Jika tersedia, orthophoto menjadi raster dasar secara otomatis.
+  useEffect(() => {
+    if (msLayers.some(isOrthophotoLayer)) setShowMultispectral(true);
+  }, [msLayers]);
 
   // Klik layer di panel: tampilkan layernya lalu arahkan kamera peta ke datanya
   const selectMsLayer = (key: string) => {
@@ -1493,10 +1525,17 @@ export default function MapPage(p: Props) {
               <TreeMap
                 site={p.site}
                 surveyId={p.surveyId}
+                refresh={p.refresh}
                 trees={visibleTrees}
+                allTrees={trees}
                 selectedId={selectedId}
+                selectedPlotId={selectedPlotId}
                 onSelect={p.selectTree}
-                onCandidates={(ids) => p.setDialog({ type: "candidates", ids })}
+                onSelectPlot={selectPlot}
+                // Bila beberapa fitur bertumpuk, pilih fitur paling atas; tidak membuka popup kandidat.
+                onCandidates={(ids) => {
+                  if (ids[0]) p.selectTree(ids[0]);
+                }}
                 onAdd={(coordinates) =>
                   p.setDialog({ type: "tree", coordinates })
                 }
@@ -1608,6 +1647,8 @@ export default function MapPage(p: Props) {
                     trees={trees}
                     carbonValues={p.carbonValues}
                     selectedTree={p.selectedTree}
+                    selectedPlotId={selectedPlotId}
+                    onSelectPlot={(id) => selectPlot(id, false)}
                     refresh={p.refresh}
                     isTableExpanded={isTableExpanded}
                     isSmallMobile={paneSmall}

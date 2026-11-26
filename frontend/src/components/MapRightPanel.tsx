@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { api } from "../api";
 import {
   ChevronDown,
   ChevronLeft,
@@ -11,6 +12,11 @@ import {
   X,
 } from "lucide-react";
 import type { Scan, Site, Survey, Tree, User } from "../types";
+import {
+  buildPlotInventory,
+  normalizePlotCode,
+  treeCoordinatesAreSharedPlotPoint,
+} from "../utils/plotInventory";
 import TreePanel from "./TreePanel";
 import type { PlotSummary } from "./TreePanel";
 import {
@@ -49,6 +55,8 @@ type Props = {
   trees: Tree[];
   carbonValues: Record<string, number>;
   selectedTree?: Tree;
+  selectedPlotId?: string | null;
+  onSelectPlot?: (id: string | null) => void;
   refresh: number;
   isTableExpanded: boolean;
   isSmallMobile: boolean;
@@ -371,6 +379,90 @@ function ControlRow({
 }
 
 export default function MapRightPanel(p: Props) {
+  const [fieldworkPlots, setFieldworkPlots] = useState<any[]>([]);
+  const [localSelectedPlotId, setLocalSelectedPlotId] = useState<string | null>(
+    null
+  );
+  const [openPlots, setOpenPlots] = useState(true);
+  // Endpoint fieldwork menyediakan plot protokol. CSV umum sering hanya membuat
+  // record pohon, jadi kelompok kolom PLOT juga harus masuk ke inventaris panel.
+  const plotInventory = useMemo(
+    () => buildPlotInventory(fieldworkPlots, p.trees),
+    [fieldworkPlots, p.trees]
+  );
+  useEffect(() => {
+    let active = true;
+    if (!p.survey?.id) {
+      setFieldworkPlots([]);
+      return;
+    }
+    api<any>(`/fieldwork/surveys/${encodeURIComponent(p.survey.id)}`)
+      .then((result) => {
+        if (!active) return;
+        setFieldworkPlots(Array.isArray(result?.plots) ? result.plots : []);
+      })
+      .catch(() => {
+        if (active) setFieldworkPlots([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [p.survey?.id, p.refresh]);
+  useEffect(() => {
+    if (!plotInventory.length) {
+      setLocalSelectedPlotId(null);
+      return;
+    }
+    if (p.selectedPlotId !== undefined) {
+      const exists = plotInventory.some((plot) => plot.id === p.selectedPlotId);
+      if (!exists) {
+        const firstId = plotInventory[0]?.id ?? null;
+        setLocalSelectedPlotId(firstId);
+        p.onSelectPlot?.(firstId);
+        return;
+      }
+      setLocalSelectedPlotId(p.selectedPlotId);
+      return;
+    }
+    if (
+      !localSelectedPlotId ||
+      !plotInventory.some((plot) => plot.id === localSelectedPlotId)
+    ) {
+      setLocalSelectedPlotId(plotInventory[0].id);
+      p.onSelectPlot?.(plotInventory[0].id);
+    }
+  }, [p.selectedPlotId, plotInventory, localSelectedPlotId]);
+  const selectedPlotId =
+    p.selectedPlotId !== undefined ? p.selectedPlotId : localSelectedPlotId;
+  const selectPlot = (id: string | null) => {
+    setLocalSelectedPlotId(id);
+    p.onSelectPlot?.(id);
+  };
+  const selectedPlot = plotInventory.find((plot) => plot.id === selectedPlotId);
+  const selectedPlotTrees = selectedPlot
+    ? p.trees.filter(
+        (tree) =>
+          normalizePlotCode(tree.plot) === normalizePlotCode(selectedPlot.code)
+      )
+    : [];
+  const selectedPlotCarbon = selectedPlotTrees
+    .map((tree) => p.carbonValues[tree.id])
+    .filter(
+      (value): value is number => value != null && Number.isFinite(value)
+    );
+  const selectedPlotCarbonTotal = selectedPlotCarbon.length
+    ? selectedPlotCarbon.reduce((sum, value) => sum + value, 0)
+    : null;
+  const selectedPlotCarbonAverage = selectedPlotCarbon.length
+    ? selectedPlotCarbonTotal! / selectedPlotCarbon.length
+    : null;
+  const selectedPlotVisualOnlyTrees = treeCoordinatesAreSharedPlotPoint(
+    selectedPlotTrees
+  )
+    ? selectedPlotTrees.length
+    : selectedPlotTrees.filter(
+        (tree) => tree.longitude == null || tree.latitude == null
+      ).length;
   const [minimized, setMinimized] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem(MINI_KEY);
@@ -515,6 +607,190 @@ export default function MapRightPanel(p: Props) {
             scrollbarColor: "#c9d2cb transparent",
           }}
         >
+          {/* Inventaris plot berasal dari endpoint plot protokol atau kelompok kolom PLOT pada CSV. */}
+          <Section
+            title="Inventaris plot"
+            subtitle={
+              plotInventory.length
+                ? `${plotInventory.length} plot · ${plotInventory.reduce(
+                    (sum, plot) => sum + (plot.summary?.trees || 0),
+                    0
+                  )} pohon`
+                : "Belum ada data plot"
+            }
+            badge={plotInventory.length}
+            open={openPlots}
+            onToggle={() => setOpenPlots((value) => !value)}
+          >
+            {plotInventory.length ? (
+              <div style={{ display: "grid", gap: 7 }}>
+                <select
+                  value={selectedPlotId || ""}
+                  onChange={(event) => selectPlot(event.target.value || null)}
+                  style={{
+                    width: "100%",
+                    minHeight: 34,
+                    border: `1px solid ${P.hairline}`,
+                    borderRadius: 8,
+                    padding: "0 9px",
+                    background: P.surface,
+                    color: P.text,
+                    font: "inherit",
+                    fontSize: 12,
+                  }}
+                >
+                  {plotInventory.map((plot) => (
+                    <option key={plot.id} value={plot.id}>
+                      Plot {plot.code}
+                    </option>
+                  ))}
+                </select>
+                {selectedPlot && (
+                  <div
+                    style={{
+                      ...card,
+                      padding: 10,
+                      display: "grid",
+                      gridTemplateColumns: "repeat(2,minmax(0,1fr))",
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 10, color: P.text2 }}>
+                        Jumlah pohon
+                      </div>
+                      <strong style={{ fontSize: 19 }}>
+                        {selectedPlot.summary?.trees ?? 0}
+                      </strong>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 10, color: P.text2 }}>
+                        Jumlah batang
+                      </div>
+                      <strong style={{ fontSize: 19 }}>
+                        {selectedPlot.summary?.stems ?? 0}
+                      </strong>
+                    </div>
+                    <div
+                      style={{
+                        gridColumn: "1 / -1",
+                        borderTop: `1px solid ${P.hairline}`,
+                        paddingTop: 7,
+                        display: "grid",
+                        gridTemplateColumns: "repeat(2,minmax(0,1fr))",
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 10, color: P.text2 }}>
+                          Total karbon
+                        </div>
+                        <strong style={{ fontSize: 15 }}>
+                          {selectedPlotCarbonTotal == null
+                            ? "—"
+                            : `${selectedPlotCarbonTotal.toLocaleString(
+                                "id-ID",
+                                { maximumFractionDigits: 2 }
+                              )} kg C`}
+                        </strong>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 10, color: P.text2 }}>
+                          Rata-rata / pohon
+                        </div>
+                        <strong style={{ fontSize: 15 }}>
+                          {selectedPlotCarbonAverage == null
+                            ? "—"
+                            : `${selectedPlotCarbonAverage.toLocaleString(
+                                "id-ID",
+                                { maximumFractionDigits: 2 }
+                              )} kg C`}
+                        </strong>
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        gridColumn: "1 / -1",
+                        fontSize: 11,
+                        color: P.text2,
+                      }}
+                    >
+                      {selectedPlot.longitude != null &&
+                      selectedPlot.latitude != null
+                        ? `${
+                            selectedPlot.coordinate_kind === "origin"
+                              ? "Titik awal plot"
+                              : "Titik pusat plot"
+                          }: ${Number(selectedPlot.longitude).toFixed(
+                            6
+                          )}, ${Number(selectedPlot.latitude).toFixed(
+                            6
+                          )} · area visual 10 × 10 m`
+                        : "Koordinat plot belum tersedia"}
+                    </div>
+                    {selectedPlotVisualOnlyTrees > 0 && (
+                      <div
+                        style={{
+                          gridColumn: "1 / -1",
+                          borderRadius: 7,
+                          background: "#fff8e7",
+                          border: "1px solid #f1dfb4",
+                          padding: 8,
+                          fontSize: 10.5,
+                          lineHeight: 1.45,
+                          color: "#76551c",
+                        }}
+                      >
+                        {selectedPlotVisualOnlyTrees} pohon tidak memiliki
+                        koordinat individu. Posisi objek 3D pada peta disebar
+                        secara visual di dalam plot dan bukan GPS hasil
+                        pengukuran.
+                      </div>
+                    )}
+                    {selectedPlotTrees.length > 0 && (
+                      <div
+                        style={{
+                          gridColumn: "1 / -1",
+                          borderTop: `1px solid ${P.hairline}`,
+                          paddingTop: 7,
+                          display: "grid",
+                          gap: 5,
+                        }}
+                      >
+                        <strong style={{ fontSize: 11 }}>Daftar pohon</strong>
+                        {selectedPlotTrees.map((tree) => (
+                          <div
+                            key={tree.id}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              fontSize: 11,
+                            }}
+                          >
+                            <span>{tree.tag}</span>
+                            <span style={{ color: P.text2 }}>
+                              {Math.max(
+                                1,
+                                tree.observation?.branches?.length || 1
+                              )}{" "}
+                              batang
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <InfoCard>
+                Belum ada kolom PLOT pada inventaris pohon untuk dikelompokkan.
+                Unggah CSV yang memiliki kode plot dan koordinat agar petak
+                dapat ditampilkan di peta.
+              </InfoCard>
+            )}
+          </Section>
+
           {/* Kelompok 1: Detail pohon */}
           <Section
             title="Detail pohon"

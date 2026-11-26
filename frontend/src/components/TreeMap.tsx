@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import * as maplibregl from "maplibre-gl";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
@@ -21,7 +21,13 @@ import type { Site, Tree } from "../types";
 import { api } from "../api";
 import { useWidth } from "../theme";
 import { useLiteMode } from "../utils/netProfile";
-import { buildCarbonGrid, GRID_LEGEND } from "../utils/branchCarbon";
+import { GRID_LEGEND } from "../utils/branchCarbon";
+import {
+  buildPlotInventory,
+  normalizePlotCode,
+  plotMapCenter,
+  treeCoordinatesAreSharedPlotPoint,
+} from "../utils/plotInventory";
 
 // MapLibre 6 needs an explicit bundled worker, including its shared module.
 maplibregl.setWorkerUrl(mapWorkerUrl);
@@ -52,9 +58,14 @@ type Mode = "browse" | "add" | "move" | "crown" | "area";
 type Props = {
   site: Site;
   surveyId?: string;
+  refresh?: number;
   trees: Tree[];
+  /** Unfiltered inventory is used for plot statistics and stable visual placement. */
+  allTrees?: Tree[];
   selectedId: string | null;
+  selectedPlotId?: string | null;
   onSelect: (id: string) => void;
+  onSelectPlot?: (id: string | null, fromTree?: boolean) => void;
   onCandidates: (ids: string[]) => void;
   onAdd: (coordinates: [number, number]) => void;
   onGeometry: (id: string, geometry: any) => void;
@@ -115,6 +126,157 @@ function inside(point: number[], polygon: number[][]) {
       found = !found;
   }
   return found;
+}
+
+// Plot koordinat pada impor CSV merupakan pusat plot. Geometri dibuat 10 x 10 m
+// di sekitar koordinat itu; geometri ini hanya visualisasi, bukan batas hasil ukur.
+const PLOT_SIDE_M = 10;
+
+function metersToLngLat(
+  center: [number, number],
+  eastM: number,
+  northM: number
+): [number, number] {
+  const latRad = (center[1] * Math.PI) / 180;
+  const lon = center[0] + eastM / (111320 * Math.max(0.15, Math.cos(latRad)));
+  const lat = center[1] + northM / 110574;
+  return [lon, lat];
+}
+
+function plotSquare(center: [number, number], sideM = PLOT_SIDE_M): number[][] {
+  const half = sideM / 2;
+  return [
+    metersToLngLat(center, -half, -half),
+    metersToLngLat(center, half, -half),
+    metersToLngLat(center, half, half),
+    metersToLngLat(center, -half, half),
+    metersToLngLat(center, -half, -half),
+  ];
+}
+
+function plotPolygon(plot: any, sideM = PLOT_SIDE_M): number[][] | null {
+  const center = plotMapCenter(plot);
+  if (!center) return null;
+  if (plot.coordinate_kind !== "origin") return plotSquare(center, sideM);
+
+  const origin: [number, number] = [
+    Number(plot.longitude),
+    Number(plot.latitude),
+  ];
+  const bearing = (Number(plot.bearing_deg ?? 90) * Math.PI) / 180;
+  const local = (x: number, y: number): [number, number] => {
+    const east = x * Math.sin(bearing) + y * Math.sin(bearing - Math.PI / 2);
+    const north = x * Math.cos(bearing) + y * Math.cos(bearing - Math.PI / 2);
+    return metersToLngLat(origin, east, north);
+  };
+  return [
+    local(0, 0),
+    local(sideM, 0),
+    local(sideM, sideM),
+    local(0, sideM),
+    local(0, 0),
+  ];
+}
+
+function boundsPolygon(bounds: [number, number, number, number]): number[][] {
+  const [west, south, east, north] = bounds;
+  return [
+    [west, south],
+    [east, south],
+    [east, north],
+    [west, north],
+    [west, south],
+  ];
+}
+
+function geometryBounds(
+  features: any[]
+): [number, number, number, number] | null {
+  const points = features.flatMap(
+    (feature) => feature.geometry?.coordinates?.[0] || []
+  );
+  if (!points.length) return null;
+  const xs = points
+    .map((point: number[]) => Number(point[0]))
+    .filter(Number.isFinite);
+  const ys = points
+    .map((point: number[]) => Number(point[1]))
+    .filter(Number.isFinite);
+  if (!xs.length || !ys.length) return null;
+  let west = Math.min(...xs),
+    east = Math.max(...xs);
+  let south = Math.min(...ys),
+    north = Math.max(...ys);
+  if (west === east || south === north) {
+    const center: [number, number] = [(west + east) / 2, (south + north) / 2];
+    const expanded = plotSquare(center, 10);
+    west = Math.min(...expanded.map((point) => point[0]));
+    east = Math.max(...expanded.map((point) => point[0]));
+    south = Math.min(...expanded.map((point) => point[1]));
+    north = Math.max(...expanded.map((point) => point[1]));
+  }
+  return [west, south, east, north];
+}
+
+function hashUnit(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) / 4294967295;
+}
+
+function circlePolygon(
+  center: [number, number],
+  radiusM: number,
+  seed: string,
+  irregular = false
+): number[][] {
+  const points: number[][] = [];
+  const count = 10;
+  const phase = hashUnit(`${seed}:phase`) * Math.PI * 2;
+  for (let i = 0; i < count; i++) {
+    const angle = phase + (i / count) * Math.PI * 2;
+    const variation = irregular ? 0.88 + hashUnit(`${seed}:${i}`) * 0.24 : 1;
+    points.push(
+      metersToLngLat(
+        center,
+        Math.cos(angle) * radiusM * variation,
+        Math.sin(angle) * radiusM * variation
+      )
+    );
+  }
+  points.push(points[0]);
+  return points;
+}
+
+function visualTreePosition(
+  center: [number, number],
+  index: number,
+  count: number,
+  key: string
+): [number, number] {
+  // Distribusi stabil seperti kisi di dalam plot. Tidak berubah saat peta di-refresh,
+  // tetapi tidak pernah disimpan sebagai koordinat GPS di database.
+  const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
+  const rows = Math.max(1, Math.ceil(count / columns));
+  const column = index % columns;
+  const row = Math.floor(index / columns);
+  const usable = PLOT_SIDE_M * 0.76;
+  const stepX = usable / columns;
+  const stepY = usable / rows;
+  const jitterX = (hashUnit(`${key}:x`) - 0.5) * Math.min(0.36, stepX * 0.18);
+  const jitterY = (hashUnit(`${key}:y`) - 0.5) * Math.min(0.36, stepY * 0.18);
+  const east = -usable / 2 + stepX * (column + 0.5) + jitterX;
+  const north = usable / 2 - stepY * (row + 0.5) + jitterY;
+  return metersToLngLat(center, east, north);
+}
+
+function carbonColor(avg: number | null, maxAvg: number): string {
+  if (avg == null || !Number.isFinite(avg)) return "#9aa3a0";
+  const ratio = maxAvg > 0 ? avg / maxAvg : 0;
+  return ratio > 0.66 ? "#2f8a57" : ratio > 0.33 ? "#e39a3b" : "#c8504a";
 }
 
 function ToolbarButton({
@@ -229,10 +391,15 @@ function InlineToolButton({
 }
 
 export default function TreeMap(props: Props) {
-  const [plotFeatures, setPlotFeatures] = useState<any[]>([]);
+  const [fieldworkPlots, setFieldworkPlots] = useState<any[]>([]);
+  const plotInventory = useMemo(
+    () => buildPlotInventory(fieldworkPlots, props.allTrees || props.trees),
+    [fieldworkPlots, props.allTrees, props.trees]
+  );
   const container = useRef<HTMLDivElement>(null),
     mapRef = useRef<maplibregl.Map | null>(null),
-    latest = useRef(props);
+    latest = useRef(props),
+    lastPlotFitKey = useRef("");
   const modeRef = useRef<Mode>("browse"),
     vertices = useRef<number[][]>([]);
   const [ready, setReady] = useState(false),
@@ -250,39 +417,21 @@ export default function TreeMap(props: Props) {
   useEffect(() => {
     let active = true;
     if (!props.surveyId) {
-      setPlotFeatures([]);
+      setFieldworkPlots([]);
       return;
     }
     api<any>(`/fieldwork/surveys/${encodeURIComponent(props.surveyId)}`)
       .then((result) => {
         if (!active) return;
-        const features = (result?.plots || [])
-          .filter(
-            (plot: any) =>
-              Number.isFinite(plot.longitude) && Number.isFinite(plot.latitude)
-          )
-          .map((plot: any) => ({
-            type: "Feature",
-            geometry: {
-              type: "Point",
-              coordinates: [plot.longitude, plot.latitude],
-            },
-            properties: {
-              id: plot.id,
-              code: plot.code,
-              trees: plot.summary?.trees ?? 0,
-              stems: plot.summary?.stems ?? 0,
-            },
-          }));
-        setPlotFeatures(features);
+        setFieldworkPlots(Array.isArray(result?.plots) ? result.plots : []);
       })
       .catch(() => {
-        if (active) setPlotFeatures([]);
+        if (active) setFieldworkPlots([]);
       });
     return () => {
       active = false;
     };
-  }, [props.surveyId]);
+  }, [props.surveyId, props.refresh]);
 
   function changeMode(next: Mode) {
     modeRef.current = next;
@@ -353,6 +502,9 @@ export default function TreeMap(props: Props) {
         container: container.current,
         center: [props.site.longitude, props.site.latitude],
         zoom: 17.7,
+        pitch: 52,
+        bearing: -10,
+        maxPitch: 65,
         maxZoom: 22,
         attributionControl: false,
         style: {
@@ -485,65 +637,73 @@ export default function TreeMap(props: Props) {
         },
       });
       map.addSource("trees", { type: "geojson", data: empty });
-      map.addSource("plot-points", { type: "geojson", data: empty });
-      map.addLayer({
-        id: "plot-points-circle",
-        type: "circle",
-        source: "plot-points",
-        paint: {
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 5, 16, 9],
-          "circle-color": "#f59e0b",
-          "circle-stroke-color": "#ffffff",
-          "circle-stroke-width": 2,
-          "circle-opacity": 0.96,
-        },
-      });
-      map.addLayer({
-        id: "plot-points-label",
-        type: "symbol",
-        source: "plot-points",
-        layout: {
-          "text-field": ["get", "code"],
-          "text-size": 11,
-          "text-offset": [0, 1.35],
-          "text-allow-overlap": false,
-        },
-        paint: {
-          "text-color": "#202820",
-          "text-halo-color": "#ffffff",
-          "text-halo-width": 1.5,
-        },
-      });
       map.addSource("crowns", { type: "geojson", data: empty });
+      map.addSource("tree-trunks-3d", { type: "geojson", data: empty });
+      map.addSource("tree-canopies-3d", { type: "geojson", data: empty });
 
-      // Petak analisis plot (grid 10×10 m, rata-rata karbon). Ditambahkan sebelum layer
-      // pohon supaya titik dan tajuk pohon tetap tampil di atas petak.
+      // Batas luar area survei: mengikuti footprint TIFF bila bounds tersedia,
+      // atau kotak yang mengurung plot paling utara/selatan/timur/barat.
+      map.addSource("plot-extent", { type: "geojson", data: empty });
+      map.addLayer({
+        id: "plot-extent-fill",
+        type: "fill",
+        source: "plot-extent",
+        paint: { "fill-color": "#d7e6d8", "fill-opacity": 0.055 },
+      });
+      map.addLayer({
+        id: "plot-extent-line",
+        type: "line",
+        source: "plot-extent",
+        paint: {
+          "line-color": "#e8c85a",
+          "line-width": 3,
+          "line-opacity": 0.98,
+          "line-dasharray": [2, 1.5],
+        },
+      });
+
+      // Petak analisis plot 10×10 m. Satu poligon mewakili satu kode PLOT dari CSV.
       map.addSource("plot-grid", { type: "geojson", data: empty });
       map.addLayer({
         id: "plot-grid-fill",
         type: "fill",
         source: "plot-grid",
-        layout: { visibility: "none" },
-        paint: { "fill-color": ["get", "color"], "fill-opacity": 0.55 },
+        paint: {
+          "fill-color": ["get", "color"],
+          "fill-opacity": [
+            "case",
+            ["boolean", ["get", "selected"], false],
+            0.66,
+            0.45,
+          ],
+        },
       });
       map.addLayer({
         id: "plot-grid-line",
         type: "line",
         source: "plot-grid",
-        layout: { visibility: "none" },
         paint: {
-          "line-color": "#ffffff",
-          "line-width": 1,
-          "line-opacity": 0.9,
+          "line-color": [
+            "case",
+            ["boolean", ["get", "selected"], false],
+            "#163d2b",
+            "#ffffff",
+          ],
+          "line-width": [
+            "case",
+            ["boolean", ["get", "selected"], false],
+            3,
+            1.25,
+          ],
+          "line-opacity": 0.98,
         },
       });
       map.addLayer({
         id: "plot-grid-label",
         type: "symbol",
         source: "plot-grid",
-        minzoom: 18,
+        minzoom: 17.8,
         layout: {
-          visibility: "none",
           "text-field": ["get", "label"],
           "text-size": 11,
           "text-font": ["Open Sans Regular"],
@@ -552,6 +712,41 @@ export default function TreeMap(props: Props) {
           "text-color": "#191919",
           "text-halo-color": "#ffffff",
           "text-halo-width": 1.5,
+        },
+      });
+
+      map.addLayer({
+        id: "tree-trunks-3d",
+        type: "fill-extrusion",
+        source: "tree-trunks-3d",
+        paint: {
+          "fill-extrusion-color": [
+            "case",
+            ["boolean", ["get", "selected"], false],
+            "#7b451e",
+            "#76502f",
+          ],
+          "fill-extrusion-height": ["get", "height_m"],
+          "fill-extrusion-base": 0,
+          "fill-extrusion-opacity": 0.98,
+          "fill-extrusion-vertical-gradient": true,
+        },
+      });
+      map.addLayer({
+        id: "tree-canopies-3d",
+        type: "fill-extrusion",
+        source: "tree-canopies-3d",
+        paint: {
+          "fill-extrusion-color": [
+            "case",
+            ["boolean", ["get", "selected"], false],
+            "#e0a52e",
+            ["get", "color"],
+          ],
+          "fill-extrusion-height": ["get", "top_m"],
+          "fill-extrusion-base": ["get", "base_m"],
+          "fill-extrusion-opacity": 0.97,
+          "fill-extrusion-vertical-gradient": true,
         },
       });
 
@@ -686,24 +881,47 @@ export default function TreeMap(props: Props) {
         draw();
         return;
       }
-      if (!map.getLayer("tree-points")) return;
-      const points = map.queryRenderedFeatures(e.point, {
-        layers: ["tree-points"],
+      // Pohon diprioritaskan supaya klik canopy/trunk tidak memilih poligon plot di bawahnya.
+      const treeHits = map.queryRenderedFeatures(e.point, {
+        layers: [
+          "tree-canopies-3d",
+          "tree-trunks-3d",
+          "tree-points",
+          "tree-crown-fill",
+        ],
       });
-      const features = points.length
-        ? points
-        : map.queryRenderedFeatures(e.point, { layers: ["tree-crown-fill"] });
-      const ids = [...new Set(features.map((f) => String(f.properties.id)))];
-      if (ids.length === 1) p.onSelect(ids[0]);
-      else if (ids.length > 1) p.onCandidates(ids);
+      const treeFeature = treeHits.find((feature) => feature.properties?.id);
+      if (treeFeature?.properties?.id) {
+        const treeId = String(treeFeature.properties.id);
+        p.onSelect(treeId);
+        const plotId = treeFeature.properties.plot_id
+          ? String(treeFeature.properties.plot_id)
+          : null;
+        if (plotId) p.onSelectPlot?.(plotId, true);
+        return;
+      }
+
+      const plotHits = map.queryRenderedFeatures(e.point, {
+        layers: ["plot-grid-fill"],
+      });
+      const plotFeature = plotHits.find((feature) => feature.properties?.id);
+      if (plotFeature?.properties?.id) {
+        p.onSelectPlot?.(String(plotFeature.properties.id));
+        return;
+      }
+      p.onSelectPlot?.(null);
     });
     map.on("mousemove", (e) => {
       if (modeRef.current !== "browse") return;
-      const hits = map.getLayer("tree-points")
-        ? map.queryRenderedFeatures(e.point, {
-            layers: ["tree-points", "tree-crown-fill"],
-          })
-        : [];
+      const hits = map.queryRenderedFeatures(e.point, {
+        layers: [
+          "tree-canopies-3d",
+          "tree-trunks-3d",
+          "tree-points",
+          "tree-crown-fill",
+          "plot-grid-fill",
+        ],
+      });
       map.getCanvas().style.cursor = hits.length ? "pointer" : "";
     });
     const observer = new ResizeObserver(() => map.resize());
@@ -735,100 +953,359 @@ export default function TreeMap(props: Props) {
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !map.getSource("plot-points")) return;
-    (map.getSource("plot-points") as maplibregl.GeoJSONSource).setData({
+    if (!ready || !map) return;
+
+    const allTrees = props.allTrees || props.trees;
+    const carbonMax = Math.max(1, ...Object.values(props.carbonValues || {}));
+    const visibleIds = new Set(props.trees.map((tree) => tree.id));
+    const treesByPlot = new Map<string, Tree[]>();
+    for (const tree of allTrees) {
+      const plotKey = normalizePlotCode(tree.plot);
+      if (!plotKey) continue;
+      const group = treesByPlot.get(plotKey) || [];
+      group.push(tree);
+      treesByPlot.set(plotKey, group);
+    }
+
+    const plotAverages = plotInventory.map((plot) => {
+      const group = treesByPlot.get(normalizePlotCode(plot.code)) || [];
+      const values = group
+        .map((tree) => props.carbonValues?.[tree.id])
+        .filter(
+          (value): value is number => value != null && Number.isFinite(value)
+        );
+      return {
+        plot,
+        group,
+        avg: values.length
+          ? values.reduce((sum, value) => sum + value, 0) / values.length
+          : null,
+        total: values.reduce((sum, value) => sum + value, 0),
+        measured: values.length,
+      };
+    });
+    const maxAvg = Math.max(0, ...plotAverages.map((item) => item.avg ?? 0));
+
+    const plotFeatures = plotAverages
+      .map(({ plot, group, avg, total, measured }) => {
+        const polygon = plotPolygon(plot);
+        if (!polygon) return null;
+        return {
+          type: "Feature" as const,
+          geometry: { type: "Polygon" as const, coordinates: [polygon] },
+          properties: {
+            id: String(plot.id),
+            code: String(plot.code),
+            label: `Plot ${plot.code}`,
+            color: carbonColor(avg, maxAvg),
+            average_carbon: avg,
+            total_carbon: measured ? total : null,
+            measured_trees: measured,
+            trees: group.length,
+            stems: plot.summary?.stems ?? 0,
+            selected: String(plot.id) === String(props.selectedPlotId || ""),
+            has_carbon: avg != null,
+          },
+        };
+      })
+      .filter(
+        (feature): feature is NonNullable<typeof feature> => feature !== null
+      );
+
+    // Satu batas luar mengelilingi seluruh kumpulan plot. TIFF menjadi acuan utama
+    // bila bounds orthophoto tersedia; tanpa TIFF, batas dihitung dari plot terluar.
+    const tiffBounds =
+      sanitizeBounds(props.multispectral?.bounds) ||
+      sanitizeBounds(props.layer?.bounds);
+    const outerBounds = tiffBounds || geometryBounds(plotFeatures);
+    const extentFeatures = outerBounds
+      ? [
+          {
+            type: "Feature" as const,
+            geometry: {
+              type: "Polygon" as const,
+              coordinates: [boundsPolygon(outerBounds)],
+            },
+            properties: { source: tiffBounds ? "tiff" : "plot_extent" },
+          },
+        ]
+      : [];
+
+    const pointFeatures: any[] = [];
+    const crownFeatures: any[] = [];
+    const trunkFeatures: any[] = [];
+    const canopyFeatures: any[] = [];
+    const plotByCode = new Map(
+      plotInventory.map((plot) => [normalizePlotCode(plot.code), plot])
+    );
+
+    for (const [plotCode, group] of treesByPlot.entries()) {
+      const plot = plotByCode.get(normalizePlotCode(plotCode));
+      const plotCenter = plot ? plotMapCenter(plot) : null;
+      const hasPlotCenter = !!plotCenter;
+      const sorted = [...group].sort((a, b) =>
+        a.tag.localeCompare(b.tag, "id")
+      );
+      const sharedPlotGps = treeCoordinatesAreSharedPlotPoint(sorted);
+      sorted.forEach((tree, index) => {
+        if (!visibleIds.has(tree.id)) return;
+        let position: [number, number] | null = null;
+        let positionSource = "visual_only";
+        const hasTreeGps =
+          tree.longitude != null &&
+          tree.latitude != null &&
+          Number.isFinite(tree.longitude) &&
+          Number.isFinite(tree.latitude);
+        if (hasTreeGps && !sharedPlotGps) {
+          position = [tree.longitude as number, tree.latitude as number];
+          positionSource = "recorded";
+        } else if (hasPlotCenter) {
+          position = visualTreePosition(
+            plotCenter as [number, number],
+            index,
+            sorted.length,
+            `${plotCode}:${tree.tag}`
+          );
+        } else if (hasTreeGps) {
+          position = [tree.longitude as number, tree.latitude as number];
+          positionSource = "recorded";
+        }
+        // Callback forEach harus memakai return (bukan continue). Selain itu,
+        // guard ini memastikan position sudah berupa tuple koordinat non-null.
+        if (position === null) return;
+
+        const condition =
+          props.colorMode === "review"
+            ? tree.observation?.status || "draft"
+            : tree.condition || tree.observation?.condition || "unknown";
+        let color =
+          condition === "unknown" ? "#4f8a55" : colors[condition] || "#4f8a55";
+        if (props.colorMode === "carbon") {
+          const value = props.carbonValues?.[tree.id];
+          color =
+            value == null
+              ? "#939ca2"
+              : value / carbonMax > 0.66
+              ? "#205641"
+              : value / carbonMax > 0.33
+              ? "#629575"
+              : "#a3bea1";
+        }
+        const selected = tree.id === props.selectedId;
+        const plotId = plot?.id ? String(plot.id) : "";
+        const heightValue = Number(tree.observation?.height_m);
+        const treeHeight =
+          Number.isFinite(heightValue) && heightValue > 0
+            ? Math.max(2, Math.min(22, heightValue))
+            : 4.5;
+        const canopyBase = Math.max(1.15, Math.min(2.1, treeHeight * 0.34));
+        const dbhValue = Number(tree.observation?.dbh_cm);
+        const canopyRadius =
+          Number.isFinite(dbhValue) && dbhValue > 0
+            ? Math.max(0.48, Math.min(1.15, 0.42 + dbhValue * 0.018))
+            : 0.68;
+        const properties = {
+          id: tree.id,
+          tag: tree.tag,
+          plot_id: plotId,
+          plot_code: plotCode,
+          position_source: positionSource,
+          color,
+          selected,
+        };
+        pointFeatures.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: position },
+          properties,
+        });
+        trunkFeatures.push({
+          type: "Feature",
+          geometry: {
+            type: "Polygon",
+            coordinates: [circlePolygon(position, 0.14, `${tree.id}:trunk`)],
+          },
+          properties: { ...properties, height_m: canopyBase },
+        });
+        const crownSpan = Math.max(0.8, treeHeight - canopyBase);
+        // Dua lapis tajuk memberi siluet pohon yang lebih natural daripada silinder tunggal.
+        canopyFeatures.push({
+          type: "Feature",
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              circlePolygon(
+                position,
+                canopyRadius,
+                `${tree.id}:canopy-lower`,
+                true
+              ),
+            ],
+          },
+          properties: {
+            ...properties,
+            base_m: canopyBase * 0.82,
+            top_m: canopyBase + crownSpan * 0.68,
+          },
+        });
+        canopyFeatures.push({
+          type: "Feature",
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              circlePolygon(
+                position,
+                canopyRadius * 0.72,
+                `${tree.id}:canopy-upper`,
+                true
+              ),
+            ],
+          },
+          properties: {
+            ...properties,
+            base_m: canopyBase + crownSpan * 0.43,
+            top_m: treeHeight,
+          },
+        });
+        const geom =
+          tree.crown_geojson?.type === "Feature"
+            ? tree.crown_geojson.geometry
+            : tree.crown_geojson;
+        if (geom)
+          crownFeatures.push({ type: "Feature", geometry: geom, properties });
+      });
+    }
+
+    // Pohon di luar plot tetap ditampilkan hanya jika koordinat GPS aslinya tersedia.
+    for (const tree of allTrees) {
+      if (
+        tree.plot ||
+        tree.longitude == null ||
+        tree.latitude == null ||
+        !visibleIds.has(tree.id)
+      )
+        continue;
+      const condition =
+        tree.condition || tree.observation?.condition || "unknown";
+      const color =
+        condition === "unknown" ? "#4f8a55" : colors[condition] || "#4f8a55";
+      const properties = {
+        id: tree.id,
+        tag: tree.tag,
+        plot_id: "",
+        plot_code: "",
+        position_source: "recorded",
+        color,
+        selected: tree.id === props.selectedId,
+      };
+      const position: [number, number] = [tree.longitude, tree.latitude];
+      pointFeatures.push({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: position },
+        properties,
+      });
+      trunkFeatures.push({
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [circlePolygon(position, 0.14, `${tree.id}:trunk`)],
+        },
+        properties: { ...properties, height_m: 1.5 },
+      });
+      canopyFeatures.push({
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            circlePolygon(position, 0.68, `${tree.id}:canopy-lower`, true),
+          ],
+        },
+        properties: { ...properties, base_m: 1.05, top_m: 3.25 },
+      });
+      canopyFeatures.push({
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            circlePolygon(position, 0.49, `${tree.id}:canopy-upper`, true),
+          ],
+        },
+        properties: { ...properties, base_m: 2.55, top_m: 4.5 },
+      });
+    }
+
+    (map.getSource("plot-extent") as maplibregl.GeoJSONSource)?.setData({
+      type: "FeatureCollection",
+      features: extentFeatures,
+    });
+    (map.getSource("plot-grid") as maplibregl.GeoJSONSource)?.setData({
       type: "FeatureCollection",
       features: plotFeatures,
     });
-  }, [plotFeatures, ready]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!ready || !map) return;
-    const points: any[] = [],
-      crowns: any[] = [];
-    const vals = Object.values(props.carbonValues || {});
-    const max = Math.max(1, ...vals);
-    props.trees.forEach((t) => {
-      if (t.longitude == null || t.latitude == null) return;
-      let color =
-        colors[
-          props.colorMode === "review"
-            ? t.observation?.status || "draft"
-            : t.condition || t.observation?.condition || "unknown"
-        ] || "#939ca2";
-      if (props.colorMode === "carbon") {
-        const v = props.carbonValues?.[t.id];
-        color =
-          v == null
-            ? "#939ca2"
-            : v / max > 0.66
-            ? "#205641"
-            : v / max > 0.33
-            ? "#629575"
-            : "#a3bea1";
-      }
-      const properties = {
-        id: t.id,
-        tag: t.tag,
-        color,
-        selected: t.id === props.selectedId,
-      };
-      points.push({
-        type: "Feature",
-        geometry: { type: "Point", coordinates: [t.longitude, t.latitude] },
-        properties,
-      });
-      const geom =
-        t.crown_geojson?.type === "Feature"
-          ? t.crown_geojson.geometry
-          : t.crown_geojson;
-      if (geom) crowns.push({ type: "Feature", geometry: geom, properties });
-    });
-    (map.getSource("trees") as maplibregl.GeoJSONSource).setData({
+    (map.getSource("trees") as maplibregl.GeoJSONSource)?.setData({
       type: "FeatureCollection",
-      features: points,
+      features: pointFeatures,
     });
-    (map.getSource("crowns") as maplibregl.GeoJSONSource).setData({
+    (map.getSource("crowns") as maplibregl.GeoJSONSource)?.setData({
       type: "FeatureCollection",
-      features: crowns,
+      features: crownFeatures,
+    });
+    (map.getSource("tree-trunks-3d") as maplibregl.GeoJSONSource)?.setData({
+      type: "FeatureCollection",
+      features: trunkFeatures,
+    });
+    (map.getSource("tree-canopies-3d") as maplibregl.GeoJSONSource)?.setData({
+      type: "FeatureCollection",
+      features: canopyFeatures,
     });
   }, [
+    ready,
+    plotInventory,
     props.trees,
+    props.allTrees,
     props.selectedId,
+    props.selectedPlotId,
     props.colorMode,
     props.carbonValues,
-    ready,
+    props.multispectral?.bounds,
+    props.layer?.bounds,
   ]);
 
-  // Petak analisis plot: rata-rata karbon pohon per petak 10×10 m
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    const on = props.colorMode === "plot_grid";
-    for (const id of ["plot-grid-fill", "plot-grid-line", "plot-grid-label"]) {
-      if (map.getLayer(id))
-        map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+    const validPlots = plotInventory.filter((plot) => !!plotMapCenter(plot));
+    const tiffBounds =
+      sanitizeBounds(props.multispectral?.bounds) ||
+      sanitizeBounds(props.layer?.bounds);
+    if (!validPlots.length && !tiffBounds) return;
+    const fitKey = `${props.surveyId || ""}|${
+      tiffBounds?.join(",") || "plots"
+    }|${validPlots
+      .map((plot) => `${plot.id}:${plot.longitude}:${plot.latitude}`)
+      .join("|")}`;
+    if (lastPlotFitKey.current === fitKey) return;
+    const bounds = new maplibregl.LngLatBounds();
+    if (tiffBounds) {
+      bounds.extend([tiffBounds[0], tiffBounds[1]]);
+      bounds.extend([tiffBounds[2], tiffBounds[3]]);
+    } else {
+      validPlots.forEach((plot) => {
+        const polygon = plotPolygon(plot);
+        polygon?.forEach((point) => bounds.extend(point as [number, number]));
+      });
     }
-    const source = map.getSource("plot-grid") as
-      | maplibregl.GeoJSONSource
-      | undefined;
-    if (!source) return;
-    source.setData(
-      on
-        ? buildCarbonGrid(
-            props.trees,
-            props.carbonValues || {},
-            props.site.latitude
-          )
-        : empty
-    );
+    map.fitBounds(bounds, {
+      padding: { top: 70, right: 330, bottom: 80, left: 76 },
+      maxZoom: 19,
+      duration: 700,
+    });
+    lastPlotFitKey.current = fitKey;
   }, [
     ready,
-    props.colorMode,
-    props.trees,
-    props.carbonValues,
-    props.site.latitude,
+    plotInventory,
+    props.surveyId,
+    props.multispectral?.bounds,
+    props.layer?.bounds,
   ]);
 
   useEffect(() => {
@@ -851,7 +1328,7 @@ export default function TreeMap(props: Props) {
     if (!ready || !map) return;
     if (map.getLayer("survey-overlay")) map.removeLayer("survey-overlay");
     if (map.getSource("survey-overlay")) map.removeSource("survey-overlay");
-    if (props.layer) {
+    if (props.layer && props.layer.tile_url !== props.multispectral?.tile_url) {
       map.addSource("survey-overlay", {
         type: "raster",
         tiles: [resolveTileUrl(props.layer.tile_url)],
@@ -871,7 +1348,12 @@ export default function TreeMap(props: Props) {
         "boundary-fill"
       );
     }
-  }, [ready, props.layer?.id]);
+  }, [
+    ready,
+    props.layer?.id,
+    props.layer?.tile_url,
+    props.multispectral?.tile_url,
+  ]);
 
   const { lite } = useLiteMode();
 
@@ -943,19 +1425,26 @@ export default function TreeMap(props: Props) {
 
   const fit = () => {
     if (!mapRef.current) return;
-    const locatedTrees = props.trees.filter(
-      (t) => t.longitude != null && t.latitude != null
-    );
-    if (locatedTrees.length || plotFeatures.length) {
+    const tiffBounds =
+      sanitizeBounds(props.multispectral?.bounds) ||
+      sanitizeBounds(props.layer?.bounds);
+    const locatedPlots = plotInventory.filter((plot) => !!plotMapCenter(plot));
+    if (tiffBounds || locatedPlots.length) {
       const bounds = new maplibregl.LngLatBounds();
-      locatedTrees.forEach((t) => bounds.extend([t.longitude!, t.latitude!]));
-      plotFeatures.forEach((feature) =>
-        bounds.extend(feature.geometry.coordinates as [number, number])
-      );
+      if (tiffBounds) {
+        bounds.extend([tiffBounds[0], tiffBounds[1]]);
+        bounds.extend([tiffBounds[2], tiffBounds[3]]);
+      } else {
+        locatedPlots.forEach((plot) =>
+          plotPolygon(plot)?.forEach((point) =>
+            bounds.extend(point as [number, number])
+          )
+        );
+      }
       mapRef.current.fitBounds(bounds, {
         padding: 90,
         maxZoom: 19,
-        duration: 600,
+        duration: 650,
       });
     } else
       mapRef.current.flyTo({
