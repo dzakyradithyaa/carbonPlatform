@@ -136,18 +136,56 @@ const DELETE_ENDPOINTS = {
 };
 
 async function apiDelete(url: string) {
+  // Ambil CSRF token dari sesi yang sedang aktif. Endpoint GET /auth/me
+  // mengembalikan csrf_token dari cookie HttpOnly/non-HttpOnly yang cocok
+  // dengan sesi login, jadi kita tidak menebak nama cookie atau menyimpan token lama.
+  const authHeaders = getAuthHeaders();
+  const sessionResponse = await fetch("/api/auth/me", {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    headers: authHeaders,
+  });
+
+  if (!sessionResponse.ok) {
+    throw new Error(
+      sessionResponse.status === 401
+        ? "Sesi login sudah berakhir. Silakan login kembali lalu coba hapus TIFF."
+        : `Tidak dapat memvalidasi sesi (HTTP ${sessionResponse.status}). Muat ulang halaman dan coba lagi.`
+    );
+  }
+
+  const session = await sessionResponse.json();
+  const csrfToken =
+    typeof session?.csrf_token === "string" ? session.csrf_token : "";
+
+  if (!csrfToken) {
+    throw new Error(
+      "Token keamanan sesi tidak ditemukan. Silakan logout, login kembali, lalu coba lagi."
+    );
+  }
+
   const res = await fetch(url, {
     method: "DELETE",
     credentials: "include",
-    headers: getAuthHeaders(),
+    headers: {
+      ...authHeaders,
+      "X-CSRF-Token": csrfToken,
+    },
   });
+
   if (!res.ok) {
     let detail = "";
     try {
-      detail = (await res.json())?.detail || "";
+      const body = await res.json();
+      detail =
+        typeof body?.detail === "string"
+          ? body.detail
+          : body?.detail?.message || "";
     } catch {
-      /* bukan JSON */
+      /* respons bukan JSON */
     }
+
     throw new Error(detail || `Gagal menghapus (HTTP ${res.status})`);
   }
 }
@@ -1454,6 +1492,7 @@ export default function MapPage(p: Props) {
             {p.mode !== "3d" && (
               <TreeMap
                 site={p.site}
+                surveyId={p.surveyId}
                 trees={visibleTrees}
                 selectedId={selectedId}
                 onSelect={p.selectTree}

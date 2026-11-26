@@ -219,8 +219,12 @@ export default function DataPage({
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
+  const [demoSummary, setDemoSummary] = useState<any | null>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
 
   const canEdit = user.role !== "viewer";
+  const canCleanDemo =
+    site.is_demo && ["admin", "researcher"].includes(user.role);
 
   useEffect(() => {
     setError("");
@@ -233,6 +237,24 @@ export default function DataPage({
         .catch((e) => setError(e.message));
     }
   }, [site.id, refresh, canEdit]);
+
+  useEffect(() => {
+    if (!canCleanDemo) {
+      setDemoSummary(null);
+      return;
+    }
+    let alive = true;
+    api<any>(`/sites/${encodeURIComponent(site.id)}/demo-fixtures`)
+      .then((summary) => {
+        if (alive) setDemoSummary(summary);
+      })
+      .catch(() => {
+        if (alive) setDemoSummary(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [site.id, canCleanDemo, refresh]);
 
   const saved = () => {
     setDialog("");
@@ -275,6 +297,47 @@ export default function DataPage({
     }
   }
 
+  async function deleteDemoFixtures() {
+    if (!demoSummary) return;
+    const count = Number(demoSummary.trees || 0);
+    const scans = Number(demoSummary.scans || 0);
+    const carbon = Number(demoSummary.carbon_estimates || 0);
+    const message =
+      `Hapus data demonstrasi sintetis dari situs "${site.name}"?\n\n` +
+      `${count} pohon sintetis, ${scans} scan LiDAR demonstrasi, dan ${carbon} estimasi karbon demonstrasi akan dihapus.\n\n` +
+      `Data CSV/Excel yang Anda unggah, pohon manual, situs, survei, plot lapangan, dan riwayat audit akan dipertahankan.\n\n` +
+      `Penghapusan ini permanen dan tidak dapat dibatalkan.`;
+    if (!window.confirm(message)) return;
+    setDemoBusy(true);
+    setError("");
+    try {
+      const result = await api<any>(
+        `/sites/${encodeURIComponent(site.id)}/demo-fixtures`,
+        {
+          method: "DELETE",
+        }
+      );
+      setDemoSummary({
+        ...demoSummary,
+        trees: 0,
+        scans: 0,
+        carbon_models: 0,
+        carbon_estimates: 0,
+      });
+      setRefresh((value) => value + 1);
+      onRefresh();
+      notify(
+        `Data demonstrasi dibersihkan: ${result.trees_deleted || 0} pohon, ${
+          result.scans_deleted || 0
+        } scan LiDAR, dan ${result.carbon_models_deleted || 0} model karbon.`
+      );
+    } catch (e: any) {
+      setError(e?.message || "Gagal menghapus data demonstrasi.");
+    } finally {
+      setDemoBusy(false);
+    }
+  }
+
   return (
     <div
       style={{
@@ -288,6 +351,88 @@ export default function DataPage({
         gap: 18,
       }}
     >
+      {canCleanDemo && demoSummary && (
+        <section
+          style={{
+            border: "1px solid #e5c98d",
+            borderRadius: 10,
+            background: "#fffaf0",
+            padding: "14px 16px",
+            display: "flex",
+            alignItems: isMobile ? "stretch" : "center",
+            justifyContent: "space-between",
+            flexDirection: isMobile ? "column" : "row",
+            gap: 12,
+          }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <strong
+              style={{ display: "block", fontSize: 13, color: "#684b11" }}
+            >
+              Data demonstrasi bawaan aplikasi
+            </strong>
+            <p
+              style={{
+                margin: "4px 0 0",
+                fontSize: 12,
+                lineHeight: 1.5,
+                color: "#765e2c",
+              }}
+            >
+              Situs ini berisi fixture sintetis yang bukan hasil unggahan CSV.
+              Saat ini terdapat {demoSummary.trees || 0} pohon sintetis,{" "}
+              {demoSummary.scans || 0} scan LiDAR, dan{" "}
+              {demoSummary.carbon_estimates || 0} estimasi karbon demonstrasi.
+              Pembersihan hanya menyasar fixture tersebut.
+            </p>
+            <p
+              style={{
+                margin: "5px 0 0",
+                fontSize: 11,
+                lineHeight: 1.45,
+                color: "#806c45",
+              }}
+            >
+              Agar tidak dibuat ulang saat aplikasi restart, set{" "}
+              <code>DEMO_SEED=false</code> di file <code>.env</code> sebelum
+              membersihkan.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={
+              demoBusy ||
+              (!demoSummary.trees &&
+                !demoSummary.scans &&
+                !demoSummary.carbon_models &&
+                !demoSummary.carbon_estimates)
+            }
+            onClick={deleteDemoFixtures}
+            style={{
+              height: 36,
+              padding: "0 12px",
+              borderRadius: 7,
+              border: "1px solid #c85a4e",
+              background: demoBusy ? "#f7e4e1" : "#fff",
+              color: "#a33328",
+              fontFamily: FONT_STACK,
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: demoBusy ? "wait" : "pointer",
+              whiteSpace: "nowrap",
+              flex: "none",
+            }}
+          >
+            <span
+              style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
+            >
+              <Trash2 size={14} />{" "}
+              {demoBusy ? "Membersihkan…" : "Hapus data seeding"}
+            </span>
+          </button>
+        </section>
+      )}
+
       {/* Header Satu Halaman */}
       <div
         style={{

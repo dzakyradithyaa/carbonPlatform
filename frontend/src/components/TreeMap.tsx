@@ -18,8 +18,8 @@ import {
   ChevronLeft,
 } from "lucide-react";
 import type { Site, Tree } from "../types";
+import { api } from "../api";
 import { useWidth } from "../theme";
-import { registerMsAlphaProtocol, msAlphaUrl } from "../utils/rasterProtocol";
 import { useLiteMode } from "../utils/netProfile";
 import { buildCarbonGrid, GRID_LEGEND } from "../utils/branchCarbon";
 
@@ -29,7 +29,6 @@ maplibregl.setWorkerUrl(mapWorkerUrl);
 const CARBON_BLACK = "#191919";
 const LIGHT_GRAY_HOVER = "#f3f4f6";
 const LIGHT_GRAY_DIVIDER = "#eceff2";
-registerMsAlphaProtocol(); // tile GeoTIFF: hitam -> transparan, retry, cache
 
 const BORDER_GRAY = "#dfe3e7";
 const ACCENT_GREEN = "#1e5631";
@@ -52,6 +51,7 @@ export type MultispectralOverlay = {
 type Mode = "browse" | "add" | "move" | "crown" | "area";
 type Props = {
   site: Site;
+  surveyId?: string;
   trees: Tree[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -229,6 +229,7 @@ function InlineToolButton({
 }
 
 export default function TreeMap(props: Props) {
+  const [plotFeatures, setPlotFeatures] = useState<any[]>([]);
   const container = useRef<HTMLDivElement>(null),
     mapRef = useRef<maplibregl.Map | null>(null),
     latest = useRef(props);
@@ -245,6 +246,43 @@ export default function TreeMap(props: Props) {
     [hoveredLegend, setHoveredLegend] = useState<string | null>(null);
 
   latest.current = props;
+
+  useEffect(() => {
+    let active = true;
+    if (!props.surveyId) {
+      setPlotFeatures([]);
+      return;
+    }
+    api<any>(`/fieldwork/surveys/${encodeURIComponent(props.surveyId)}`)
+      .then((result) => {
+        if (!active) return;
+        const features = (result?.plots || [])
+          .filter(
+            (plot: any) =>
+              Number.isFinite(plot.longitude) && Number.isFinite(plot.latitude)
+          )
+          .map((plot: any) => ({
+            type: "Feature",
+            geometry: {
+              type: "Point",
+              coordinates: [plot.longitude, plot.latitude],
+            },
+            properties: {
+              id: plot.id,
+              code: plot.code,
+              trees: plot.summary?.trees ?? 0,
+              stems: plot.summary?.stems ?? 0,
+            },
+          }));
+        setPlotFeatures(features);
+      })
+      .catch(() => {
+        if (active) setPlotFeatures([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [props.surveyId]);
 
   function changeMode(next: Mode) {
     modeRef.current = next;
@@ -296,7 +334,12 @@ export default function TreeMap(props: Props) {
     else if (modeRef.current === "area")
       p.onArea(
         p.trees
-          .filter((t) => inside([t.longitude, t.latitude], polygon))
+          .filter(
+            (t) =>
+              t.longitude != null &&
+              t.latitude != null &&
+              inside([t.longitude, t.latitude], polygon)
+          )
           .map((t) => t.id)
       );
     changeMode("browse");
@@ -442,6 +485,35 @@ export default function TreeMap(props: Props) {
         },
       });
       map.addSource("trees", { type: "geojson", data: empty });
+      map.addSource("plot-points", { type: "geojson", data: empty });
+      map.addLayer({
+        id: "plot-points-circle",
+        type: "circle",
+        source: "plot-points",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 5, 16, 9],
+          "circle-color": "#f59e0b",
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 2,
+          "circle-opacity": 0.96,
+        },
+      });
+      map.addLayer({
+        id: "plot-points-label",
+        type: "symbol",
+        source: "plot-points",
+        layout: {
+          "text-field": ["get", "code"],
+          "text-size": 11,
+          "text-offset": [0, 1.35],
+          "text-allow-overlap": false,
+        },
+        paint: {
+          "text-color": "#202820",
+          "text-halo-color": "#ffffff",
+          "text-halo-width": 1.5,
+        },
+      });
       map.addSource("crowns", { type: "geojson", data: empty });
 
       // Petak analisis plot (grid 10×10 m, rata-rata karbon). Ditambahkan sebelum layer
@@ -663,12 +735,22 @@ export default function TreeMap(props: Props) {
 
   useEffect(() => {
     const map = mapRef.current;
+    if (!ready || !map || !map.getSource("plot-points")) return;
+    (map.getSource("plot-points") as maplibregl.GeoJSONSource).setData({
+      type: "FeatureCollection",
+      features: plotFeatures,
+    });
+  }, [plotFeatures, ready]);
+
+  useEffect(() => {
+    const map = mapRef.current;
     if (!ready || !map) return;
     const points: any[] = [],
       crowns: any[] = [];
     const vals = Object.values(props.carbonValues || {});
     const max = Math.max(1, ...vals);
     props.trees.forEach((t) => {
+      if (t.longitude == null || t.latitude == null) return;
       let color =
         colors[
           props.colorMode === "review"
@@ -809,10 +891,10 @@ export default function TreeMap(props: Props) {
       const validBounds = sanitizeBounds(ms.bounds);
       map.addSource("survey-multispectral", {
         type: "raster",
-        tiles: [msAlphaUrl(resolveTileUrl(ms.tile_url))],
+        tiles: [resolveTileUrl(ms.tile_url)],
         tileSize: 256,
         // Batasi zoom tile: di atasnya MapLibre cukup memperbesar tile yang ada (tanpa request baru)
-        maxzoom: ms.maxzoom ?? (lite ? 18 : 20),
+        maxzoom: ms.maxzoom ?? (lite ? 17 : 19),
         ...(validBounds ? { bounds: validBounds } : {}),
       });
       map.addLayer(
@@ -861,9 +943,15 @@ export default function TreeMap(props: Props) {
 
   const fit = () => {
     if (!mapRef.current) return;
-    if (props.trees.length) {
+    const locatedTrees = props.trees.filter(
+      (t) => t.longitude != null && t.latitude != null
+    );
+    if (locatedTrees.length || plotFeatures.length) {
       const bounds = new maplibregl.LngLatBounds();
-      props.trees.forEach((t) => bounds.extend([t.longitude, t.latitude]));
+      locatedTrees.forEach((t) => bounds.extend([t.longitude!, t.latitude!]));
+      plotFeatures.forEach((feature) =>
+        bounds.extend(feature.geometry.coordinates as [number, number])
+      );
       mapRef.current.fitBounds(bounds, {
         padding: 90,
         maxZoom: 19,
@@ -1239,13 +1327,15 @@ export default function TreeMap(props: Props) {
           <InlineToolButton
             title="Fokus pohon"
             ariaLabel="Fokus pohon terpilih"
-            onClick={() =>
+            onClick={() => {
+              if (selected.longitude == null || selected.latitude == null)
+                return;
               mapRef.current?.flyTo({
                 center: [selected.longitude, selected.latitude],
                 zoom: 20,
                 duration: 500,
-              })
-            }
+              });
+            }}
           >
             <LocateFixed size={13.5} />
           </InlineToolButton>

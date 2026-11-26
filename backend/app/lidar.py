@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 import struct
 from typing import Literal
@@ -25,7 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from .auth import current_user, ensure_site_access, require_editor, require_reviewer
 from .db import ASSET_DIR, Base, get_db
 from .models import Site, Survey, Tree
-from .core import geometry_map
+from .core import audit, geometry_map
 from .lidar_classification import classification_display, parse_classes
 from .lidar_preview_cache import file_signature, preview_selection_cache, sample_matching_blocks
 from .lidar_io import COLUMNS, WIDTH, apply_transform, frame_to_lonlat, ingest, lonlat_to_frame, metric_crs, source_points, transformed_bounds
@@ -1016,32 +1017,97 @@ def _decode_with_tifffile(tif_path: Path, box: tuple[int, int, int, int], step: 
 
 
 def _open_raster_window(tif_path: Path, box: tuple[int, int, int, int], max_dim: int = 1024) -> np.ndarray:
-    """Baca potongan window raster secara hemat memori (Pillow atau tifffile)."""
-    c0, r0, c1, r1 = box
-    win_w, win_h = max(1, c1 - c0), max(1, r1 - r0)
-    step = max(1, math.ceil(max(win_w, win_h) / max_dim))
-
+    """Baca hanya window yang dibutuhkan; COG overviews menangani zoom-out."""
     try:
-        with Image.open(tif_path) as img:
-            crop = img.crop((c0, r0, c1, r1))
-            if step > 1:
-                crop = crop.resize(
-                    (max(1, win_w // step), max(1, win_h // step)),
-                    Image.Resampling.BILINEAR,
+        import rasterio
+        from rasterio.enums import Resampling
+        from rasterio.windows import Window
+
+        c0, r0, c1, r1 = box
+        win_w, win_h = max(1, c1 - c0), max(1, r1 - r0)
+        scale = min(1.0, float(max_dim) / max(win_w, win_h))
+        out_w = max(1, int(math.ceil(win_w * scale)))
+        out_h = max(1, int(math.ceil(win_h * scale)))
+        window = Window(c0, r0, win_w, win_h)
+        with rasterio.Env(GDAL_CACHEMAX=128, GDAL_NUM_THREADS="2"):
+            with rasterio.open(tif_path, sharing=False) as source:
+                data = source.read(
+                    window=window,
+                    out_shape=(source.count, out_h, out_w),
+                    resampling=Resampling.bilinear,
+                    masked=False,
                 )
-            arr = np.asarray(crop, dtype=np.float32)
-            return arr[..., None] if arr.ndim == 2 else arr
-    except Exception as pil_exc:
-        try:
-            return _decode_with_tifffile(tif_path, box, step)
-        except ModuleNotFoundError as mod_exc:
-            raise ValueError(
-                "Backend memerlukan paket 'tifffile' dan 'imagecodecs'. Jalankan: pip install tifffile imagecodecs"
-            ) from mod_exc
-        except Exception as tif_exc:
-            raise ValueError(
-                f"Format GeoTIFF tidak dapat didekode ({tif_exc or pil_exc}). Pastikan imagecodecs terpasang (pip install tifffile imagecodecs)."
-            ) from tif_exc
+        return np.moveaxis(data, 0, -1).astype(np.float32, copy=False)
+    except Exception as exc:
+        raise ValueError(f"GeoTIFF tidak dapat dibaca per-window: {exc}") from exc
+
+
+def _build_optimized_geotiff(source_path: Path, output_path: Path, info: dict) -> None:
+    """Convert once to tiled COG so later map requests touch small blocks only."""
+    import rasterio
+    from rasterio.crs import CRS
+    from rasterio.enums import Resampling
+    from rasterio.shutil import copy as rio_copy
+    from rasterio.transform import Affine
+
+    intermediate = output_path.with_name(output_path.stem + ".tiled.tmp.tif")
+    try:
+        with rasterio.Env(GDAL_CACHEMAX=256, GDAL_NUM_THREADS="2"):
+            with rasterio.open(source_path, sharing=False) as source:
+                target_crs = source.crs or CRS.from_user_input(info["crs"])
+                target_transform = source.transform
+                if target_transform.is_identity and info.get("geotransform"):
+                    target_transform = Affine.from_gdal(*info["geotransform"])
+
+                # If the input lacks an embedded CRS/transform, stage a tiled
+                # GeoTIFF with the verified values supplied by metadata parsing.
+                needs_stage = source.crs is None or source.transform.is_identity
+                if needs_stage:
+                    profile = source.profile.copy()
+                    profile.update(
+                        driver="GTiff",
+                        crs=target_crs,
+                        transform=target_transform,
+                        tiled=True,
+                        blockxsize=512,
+                        blockysize=512,
+                        compress="DEFLATE",
+                        BIGTIFF="IF_SAFER",
+                    )
+                    with rasterio.open(intermediate, "w", **profile) as staged:
+                        # Fixed-size windows cap Python array memory even for
+                        # a source TIFF stored in very long scanline strips.
+                        for row in range(0, source.height, 512):
+                            for col in range(0, source.width, 512):
+                                window = rasterio.windows.Window(
+                                    col, row,
+                                    min(512, source.width - col),
+                                    min(512, source.height - row),
+                                )
+                                staged.write(source.read(window=window), window=window)
+                    copy_from = intermediate
+                else:
+                    copy_from = source_path
+
+            rio_copy(
+                copy_from,
+                output_path,
+                driver="COG",
+                BLOCKSIZE=512,
+                COMPRESS="DEFLATE",
+                BIGTIFF="IF_SAFER",
+                OVERVIEWS="AUTO",
+                RESAMPLING="AVERAGE",
+                NUM_THREADS="2",
+            )
+            with rasterio.open(output_path, sharing=False) as optimized:
+                if optimized.width != int(info["width"]) or optimized.height != int(info["height"]):
+                    raise ValueError("Dimensi raster berubah saat konversi COG.")
+                if optimized.crs is None:
+                    raise ValueError("CRS tidak ikut tersimpan pada GeoTIFF hasil optimasi.")
+    finally:
+        if intermediate.exists():
+            intermediate.unlink()
 
 
 def _parse_geotiff_metadata(tif_path: Path, fallback_crs: str = "") -> dict:
@@ -1140,6 +1206,57 @@ def get_survey_multispectral(survey_id: str, db: Session = Depends(get_db), user
     }
 
 
+@router.delete("/surveys/{survey_id}/multispectral")
+def delete_survey_multispectral(
+    survey_id: str,
+    db: Session = Depends(get_db),
+    user=Depends(require_editor),
+):
+    """Remove the GeoTIFF assets belonging only to the requested survey."""
+    survey = db.get(Survey, survey_id)
+    if survey is None:
+        raise HTTPException(404, "Survey not found.")
+    ensure_site_access(db, user, survey.site_id)
+
+    multispectral_root = (ASSET_DIR / "multispectral").resolve()
+    directory = (multispectral_root / survey_id).resolve()
+    if directory.parent != multispectral_root:
+        raise HTTPException(400, "Lokasi penyimpanan GeoTIFF tidak valid.")
+
+    meta_file = directory / "meta.json"
+    meta = {}
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+
+    existed = directory.exists()
+    before = {
+        "available": bool(meta_file.is_file()),
+        "name": meta.get("name", "Ortomosaik Multispektral"),
+        "survey_id": survey_id,
+    }
+
+    if existed:
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            raise HTTPException(500, f"Gagal menghapus berkas GeoTIFF: {exc}") from exc
+
+    audit(
+        db,
+        user,
+        survey.site_id,
+        "multispectral.deleted",
+        before=before,
+        after={"available": False},
+        reason="Layer GeoTIFF dihapus dari survei.",
+    )
+    db.commit()
+    return {"ok": True, "deleted": existed, "available": False}
+
+
 @router.post("/surveys/{survey_id}/multispectral", status_code=201)
 async def upload_survey_multispectral(
     survey_id: str,
@@ -1213,8 +1330,12 @@ async def upload_survey_multispectral(
         if size == 0:
             raise ValueError("Berkas yang diunggah kosong (0 byte).")
 
+        # Metadata is sampled by window, not by decoding the full raster.
         info = await run_in_threadpool(_parse_geotiff_metadata, tmp_tif, crs)
-        tmp_tif.replace(target_tif)
+        optimized_tif = directory / "source.cog.tmp.tif"
+        await run_in_threadpool(_build_optimized_geotiff, tmp_tif, optimized_tif, info)
+        optimized_tif.replace(target_tif)
+        tmp_tif.unlink(missing_ok=True)
         meta = {
             **info,
             "name": name.strip() or Path(filename).stem,
@@ -1226,6 +1347,12 @@ async def upload_survey_multispectral(
     except Exception as exc:
         if tmp_tif.exists():
             tmp_tif.unlink()
+        optimized_tif = directory / "source.cog.tmp.tif"
+        if optimized_tif.exists():
+            optimized_tif.unlink()
+        tiled_tmp = directory / "source.cog.tiled.tmp.tif"
+        if tiled_tmp.exists():
+            tiled_tmp.unlink()
         raise HTTPException(422, str(exc)) from exc
 
 
@@ -1287,8 +1414,8 @@ def multispectral_tile(survey_id: str, z: int, x: int, y: int):
 
     patch = _open_raster_window(tif_path, (c0, r0, c1, r1), max_dim=512)
     ph, pw = patch.shape[:2]
-    pr = np.clip((rows[valid] - r0) // step, 0, ph - 1)
-    pc = np.clip((cols[valid] - c0) // step, 0, pw - 1)
+    pr = np.clip(((rows[valid] - r0) * ph / win_h).astype(np.int64), 0, ph - 1)
+    pc = np.clip(((cols[valid] - c0) * pw / win_w).astype(np.int64), 0, pw - 1)
     sampled = patch[pr, pc]
 
     channels = sampled.shape[1]
@@ -1327,6 +1454,12 @@ def multispectral_tile(survey_id: str, z: int, x: int, y: int):
     else:
         gray = scale_channel(sampled[:, 0], 0)
         out_r = out_g = out_b = gray
+
+    # Pixels near absolute black are commonly NoData/empty orthomosaic pixels.
+    # Make them transparent here so the browser doesn't scan 65,536 pixels
+    # through Canvas for every requested map tile.
+    black_pixels = (out_r <= 6) & (out_g <= 6) & (out_b <= 6)
+    alpha_vals[black_pixels] = 0
 
     rgba[valid, 0] = out_r
     rgba[valid, 1] = out_g
