@@ -12,11 +12,13 @@ import {
   Pencil,
   FileCheck2,
   AlertCircle,
+  Trash2,
 } from "lucide-react";
 import type { Site, Survey, User } from "../types";
 import { formatDate, statusLabels } from "../types";
 import { api, post, patch, query } from "../api";
 import { Badge, Empty, ErrorNote, Modal } from "./UI";
+import DataImportModal from "./DataImportModal";
 
 const DARK_GREEN = "#1e5631";
 const DARK_GREEN_HOVER = "#164225";
@@ -83,6 +85,10 @@ const hintTextStyle: CSSProperties = {
   lineHeight: 1.4,
   color: "#6b747d",
 };
+
+function committedImportLabel(status: string) {
+  return status === "committed" ? "Hapus hasil impor" : "Hapus pratinjau impor";
+}
 
 function PrimaryCta({
   label,
@@ -212,6 +218,7 @@ export default function DataPage({
   const [refresh, setRefresh] = useState(0);
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
+  const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
 
   const canEdit = user.role !== "viewer";
 
@@ -233,6 +240,40 @@ export default function DataPage({
     setRefresh((n) => n + 1);
     onRefresh();
   };
+
+  async function deleteImportBatch(batch: any) {
+    const committed = batch.status === "committed";
+    const message = committed
+      ? `Hapus hasil impor "${batch.filename}"?\n\nSemua pohon yang dibuat oleh batch ini beserta pengukurannya dan tautan pohon pada plot akan dihapus. Riwayat audit dan data plot tetap dipertahankan.\n\nTindakan ini tidak dapat dibatalkan.`
+      : `Hapus pratinjau impor "${batch.filename}"?\n\nBelum ada data inventaris yang dihapus karena batch ini belum disimpan.`;
+
+    if (!window.confirm(message)) return;
+
+    setDeletingBatchId(batch.id);
+    setError("");
+    try {
+      const result = await api<any>(
+        `/imports/${encodeURIComponent(batch.id)}`,
+        {
+          method: "DELETE",
+        }
+      );
+      setImports((current) => current.filter((item) => item.id !== batch.id));
+      setRefresh((value) => value + 1);
+      onRefresh();
+      notify(
+        committed
+          ? `${
+              result.trees_deleted || 0
+            } pohon dari hasil impor berhasil dihapus.`
+          : "Pratinjau impor berhasil dihapus."
+      );
+    } catch (e: any) {
+      setError(e?.message || "Gagal menghapus riwayat impor.");
+    } finally {
+      setDeletingBatchId(null);
+    }
+  }
 
   return (
     <div
@@ -832,13 +873,44 @@ export default function DataPage({
                     </small>
                   </div>
                   <Badge value={b.status} />
+                  <button
+                    type="button"
+                    title={
+                      deletingBatchId === b.id
+                        ? "Menghapus…"
+                        : committedImportLabel(b.status)
+                    }
+                    aria-label={`Hapus impor ${b.filename}`}
+                    disabled={deletingBatchId !== null}
+                    onClick={() => deleteImportBatch(b)}
+                    style={{
+                      width: 32,
+                      height: 32,
+                      flex: "none",
+                      display: "grid",
+                      placeItems: "center",
+                      borderRadius: 7,
+                      border: "1px solid #f0caca",
+                      background: "#fff7f7",
+                      color: "#b42318",
+                      cursor:
+                        deletingBatchId !== null ? "not-allowed" : "pointer",
+                      opacity: deletingBatchId !== null ? 0.55 : 1,
+                    }}
+                  >
+                    {deletingBatchId === b.id ? (
+                      <span style={{ fontSize: 10, fontWeight: 700 }}>…</span>
+                    ) : (
+                      <Trash2 size={15} />
+                    )}
+                  </button>
                 </div>
               ))}
             </div>
           ) : (
             <Empty title="Belum ada riwayat impor">
-              Unggah berkas CSV atau GeoJSON untuk menambahkan data pohon secara
-              massal.
+              Unggah berkas Excel, CSV, atau GeoJSON untuk menambahkan data
+              pohon secara massal.
             </Empty>
           )}
         </section>
@@ -858,13 +930,13 @@ export default function DataPage({
       )}
 
       {dialog === "import" && survey && (
-        <ImportModal
+        <DataImportModal
           site={site}
           survey={survey}
           onClose={() => setDialog("")}
-          onSaved={() => {
+          onSaved={(message) => {
             saved();
-            notify("Data inventaris berhasil diimpor.");
+            notify(message || "Inventaris berhasil disimpan.");
           }}
         />
       )}
@@ -1124,396 +1196,6 @@ const CSV_COLUMNS = [
   "condition",
   "notes",
 ];
-
-export function ImportModal({
-  site,
-  survey,
-  onClose,
-  onSaved,
-}: {
-  site: Site;
-  survey: Survey;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<any>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function inspect() {
-    if (!file) return;
-    setBusy(true);
-    setError("");
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("site_id", site.id);
-      form.append("survey_id", survey.id);
-      setPreview(await post("/imports/preview", form));
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function commit() {
-    setBusy(true);
-    setError("");
-    try {
-      await post(`/imports/${preview.id}/commit`);
-      onSaved();
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const hasErrors = Boolean(preview?.errors?.length);
-  const canCommit = Boolean(preview && !hasErrors && preview.valid_rows > 0);
-
-  return (
-    <Modal
-      title="Impor data pohon"
-      subtitle={`${site.name} · ${survey.name}`}
-      wide
-      onClose={onClose}
-    >
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 13,
-          fontFamily: FONT_STACK,
-        }}
-      >
-        {/* Indikator Langkah Jelas */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            fontSize: 11.5,
-            fontWeight: 600,
-          }}
-        >
-          <span
-            style={{
-              padding: "4px 10px",
-              borderRadius: 99,
-              background: !preview ? DARK_GREEN : DARK_GREEN_SOFT,
-              color: !preview ? "#ffffff" : DARK_GREEN,
-            }}
-          >
-            1. Pilih berkas
-          </span>
-          <span style={{ color: "#9ca3af" }}>→</span>
-          <span
-            style={{
-              padding: "4px 10px",
-              borderRadius: 99,
-              background: preview ? DARK_GREEN : "#f1f3f5",
-              color: preview ? "#ffffff" : "#6b747d",
-            }}
-          >
-            2. Pratinjau &amp; simpan
-          </span>
-        </div>
-
-        {/* Zona Unggah Ringkas */}
-        <label
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            padding: "14px 16px",
-            borderRadius: 9,
-            border: `1.5px dashed ${file ? DARK_GREEN : "#cbd2d9"}`,
-            background: file ? DARK_GREEN_TINT : "#f9fafb",
-            cursor: "pointer",
-            transition: "border-color 0.15s ease, background-color 0.15s ease",
-          }}
-        >
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 8,
-              background: file ? DARK_GREEN : "#e5e7eb",
-              color: file ? "#ffffff" : "#4b5563",
-              display: "grid",
-              placeItems: "center",
-              flex: "none",
-            }}
-          >
-            {file ? <FileCheck2 size={19} /> : <Upload size={19} />}
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <strong
-              style={{
-                display: "block",
-                fontSize: 13,
-                color: "#191919",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              }}
-            >
-              {file ? file.name : "Klik untuk memilih berkas CSV atau GeoJSON"}
-            </strong>
-            <span style={{ fontSize: 11.5, color: "#68717a" }}>
-              Koordinat wajib WGS84 (longitude, latitude)
-            </span>
-          </div>
-          <span
-            style={{
-              padding: "5px 10px",
-              borderRadius: 6,
-              background: "#ffffff",
-              border: "1px solid #d5dbe0",
-              fontSize: 11.5,
-              fontWeight: 600,
-              color: "#252b31",
-              flex: "none",
-            }}
-          >
-            {file ? "Ganti berkas" : "Pilih berkas"}
-          </span>
-          <input
-            type="file"
-            accept=".csv,.geojson,.json"
-            onChange={(e) => {
-              setFile(e.target.files?.[0] || null);
-              setPreview(null);
-              setError("");
-            }}
-            style={{ display: "none" }}
-          />
-        </label>
-
-        {/* Format Kolom CSV Ringkas */}
-        {!preview && (
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: 8,
-              background: "#f8faf9",
-              border: "1px solid #e4e9e6",
-            }}
-          >
-            <div
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                color: "#3b434b",
-                marginBottom: 6,
-              }}
-            >
-              Kolom CSV yang didukung (kosongkan jika belum diukur):
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-              {CSV_COLUMNS.map((col) => (
-                <code
-                  key={col}
-                  style={{
-                    padding: "2px 7px",
-                    borderRadius: 4,
-                    background: "#ffffff",
-                    border: "1px solid #dce2df",
-                    fontSize: 11,
-                    color: DARK_GREEN,
-                  }}
-                >
-                  {col}
-                </code>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <ErrorNote message={error} />
-
-        {/* Hasil Pratinjau */}
-        {preview && (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-              padding: "12px",
-              borderRadius: 8,
-              background: "#f8faf9",
-              border: "1px solid #e1e6e3",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-              }}
-            >
-              <strong style={{ fontSize: 13, color: "#191919" }}>
-                {preview.valid_rows} baris siap diimpor
-              </strong>
-              <Badge
-                value={hasErrors ? "changes_requested" : "approved"}
-                label={
-                  hasErrors
-                    ? `${preview.errors.length} baris bermasalah`
-                    : "Valid & siap simpan"
-                }
-              />
-            </div>
-
-            {preview.errors?.map((r: any, i: number) => (
-              <div
-                key={i}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 6,
-                  padding: "7px 10px",
-                  borderRadius: 6,
-                  background: "#fef2f2",
-                  border: "1px solid #fecaca",
-                  color: "#b91c1c",
-                  fontSize: 11.5,
-                }}
-              >
-                <AlertCircle size={14} style={{ flex: "none", marginTop: 1 }} />
-                <span>{typeof r === "string" ? r : JSON.stringify(r)}</span>
-              </div>
-            ))}
-
-            <div
-              style={{
-                overflowX: "auto",
-                borderRadius: 6,
-                border: "1px solid #e1e4e7",
-                background: "#ffffff",
-              }}
-            >
-              <table
-                style={{
-                  width: "100%",
-                  borderCollapse: "collapse",
-                  fontSize: 12,
-                }}
-              >
-                <thead>
-                  <tr style={{ background: "#f4f5f6", color: "#68717a" }}>
-                    {["Tag", "Lintang", "Bujur", "DBH (cm)", "Tinggi (m)"].map(
-                      (h) => (
-                        <th
-                          key={h}
-                          style={{
-                            textAlign: "left",
-                            padding: "8px 10px",
-                            fontSize: 10.5,
-                            textTransform: "uppercase",
-                            borderBottom: "1px solid #e1e4e7",
-                          }}
-                        >
-                          {h}
-                        </th>
-                      )
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(preview.preview || [])
-                    .slice(0, 8)
-                    .map((r: any, i: number) => (
-                      <tr key={i}>
-                        <td
-                          style={{
-                            padding: "7px 10px",
-                            fontWeight: 600,
-                            borderBottom: "1px solid #f0f2f4",
-                          }}
-                        >
-                          {r.tag || r.tree?.tag}
-                        </td>
-                        <td
-                          style={{
-                            padding: "7px 10px",
-                            borderBottom: "1px solid #f0f2f4",
-                          }}
-                        >
-                          {r.latitude ?? r.tree?.latitude}
-                        </td>
-                        <td
-                          style={{
-                            padding: "7px 10px",
-                            borderBottom: "1px solid #f0f2f4",
-                          }}
-                        >
-                          {r.longitude ?? r.tree?.longitude}
-                        </td>
-                        <td
-                          style={{
-                            padding: "7px 10px",
-                            borderBottom: "1px solid #f0f2f4",
-                          }}
-                        >
-                          {r.dbh_cm ?? r.observation?.dbh_cm ?? "—"}
-                        </td>
-                        <td
-                          style={{
-                            padding: "7px 10px",
-                            borderBottom: "1px solid #f0f2f4",
-                          }}
-                        >
-                          {r.height_m ?? r.observation?.height_m ?? "—"}
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* CTA To-The-Point */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 8,
-            paddingTop: 8,
-            borderTop: "1px solid #eceff2",
-          }}
-        >
-          <SecondaryCta onClick={onClose} />
-          {preview ? (
-            <PrimaryCta
-              type="button"
-              label={`Simpan ${preview.valid_rows} pohon`}
-              busyLabel="Menyimpan data…"
-              busy={busy}
-              disabled={!canCommit}
-              onClick={commit}
-            />
-          ) : (
-            <PrimaryCta
-              type="button"
-              label="Periksa berkas"
-              busyLabel="Memeriksa…"
-              busy={busy}
-              disabled={!file}
-              onClick={inspect}
-            />
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
 
 function LayerModal({
   site,

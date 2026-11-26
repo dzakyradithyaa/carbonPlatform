@@ -23,3 +23,13 @@ def migrate():
         if '003_field_protocol' not in existing:
             from .models import now
             connection.execute(text('INSERT INTO schema_migrations(version,applied_at) VALUES (:version,:at)'), {'version':'003_field_protocol','at':now()})
+
+        if '004_synchronized_inventory' not in existing:
+            # Observation branches store the measured diameters for multi-stem trees.
+            # Plot-local offsets are nullable for imports that carry direct tree GPS.
+            if engine.dialect.name == 'postgresql':
+                connection.execute(text("ALTER TABLE observations ADD COLUMN IF NOT EXISTS branches JSON NOT NULL DEFAULT '[]'"))
+                connection.execute(text('ALTER TABLE plot_tree_records ALTER COLUMN x_m DROP NOT NULL'))
+                connection.execute(text('ALTER TABLE plot_tree_records ALTER COLUMN y_m DROP NOT NULL'))
+            from .models import now
+            connection.execute(text('INSERT INTO schema_migrations(version,applied_at) VALUES (:version,:at)'), {'version':'004_synchronized_inventory','at':now()})

@@ -12,7 +12,8 @@ import Navbar, {
   DARK_GREEN_HOVER,
 } from "./components/Navbar";
 import MapPage, { MapToolbar } from "./components/MapPage";
-import DataPage, { ImportModal } from "./components/DataPage";
+import DataPage from "./components/DataPage";
+import DataImportModal from "./components/DataImportModal";
 import CarbonPage from "./components/CarbonPage";
 import FieldworkPage from "./components/FieldworkPage";
 import SettingsPage from "./components/SettingsPage";
@@ -526,14 +527,14 @@ export default function App() {
       )}
 
       {dialog?.type === "import" && site && survey && (
-        <ImportModal
+        <DataImportModal
           site={site}
           survey={survey}
           onClose={() => setDialog(null)}
-          onSaved={() => {
+          onSaved={(message) => {
             setDialog(null);
             setRefresh((n) => n + 1);
-            notify("Inventaris berhasil diimpor.");
+            notify(message || "Inventaris berhasil disimpan.");
           }}
         />
       )}

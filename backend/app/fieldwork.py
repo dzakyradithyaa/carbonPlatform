@@ -1058,3 +1058,5 @@ def export_tally(survey_id: str, sheet: str = Query(pattern="^(agb|soc|plots)$")
     writer.writeheader()
     writer.writerows({key: safe_csv_cell(value) for key, value in row.items()} for row in records)
     return Response(output.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="primestep-{sheet}-tally.csv"', "Cache-Control": "private, no-store"})
+
+

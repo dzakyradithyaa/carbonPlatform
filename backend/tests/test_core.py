@@ -1,4 +1,5 @@
 import io
+import math
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 from fastapi.testclient import TestClient
@@ -82,3 +83,101 @@ def test_simultaneous_tree_corrections_have_one_winner(world, inventory):
     assert sorted(results) == [200,409]
     actual = ok(first.get(f'/api/trees/{tree["id"]}'))
     assert actual['revision'] == tree['revision'] + 1
+
+def test_inventory_import_groups_stems_and_links_plot_records(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][0]
+    source = (
+        "plot,tag,species,stem_no,dbh_cm,x_m,y_m,plot_longitude,plot_latitude,height_m,condition\n"
+        "PLOT-A,TREE-01,Shorea sp.,1,20,2,4,110.286,-7.885,12,alive\n"
+        "PLOT-A,TREE-01,,2,30,,,,12,alive\n"
+        "PLOT-A,TREE-02,Gonystylus sp.,1,22,5,6,110.286,-7.885,11,alive\n"
+    )
+    staged = ok(client.post(
+        "/api/imports/preview",
+        data={"site_id": "site", "survey_id": survey["id"], "source_filename": "inventaris-peneliti.xlsx"},
+        files={"file": ("normalized.csv", source, "text/csv")},
+    ))
+    assert staged["filename"] == "inventaris-peneliti.xlsx"
+    assert (staged["source_rows"], staged["valid_rows"], staged["plots_count"], staged["stems_count"]) == (3, 2, 1, 3)
+    first = next(row for row in staged["preview"] if row["tree"]["tag"] == "TREE-01")
+    assert len(first["observation"]["branches"]) == 2
+    assert abs(first["observation"]["dbh_cm"] - math.sqrt(20**2 + 30**2)) < 0.001
+    assert first["plot"]["code"] == "PLOT-A" and first["plot_position"] == {"x_m": 2.0, "y_m": 4.0}
+
+    committed = ok(client.post(f'/api/imports/{staged["id"]}/commit'))
+    assert (committed["trees_created"], committed["observations_created"], committed["plots_created_or_linked"], committed["plot_records_created"]) == (2, 2, 1, 2)
+    survey_detail = ok(client.get(f'/api/fieldwork/surveys/{survey["id"]}'))
+    plot = next(item for item in survey_detail["plots"] if item["code"] == "PLOT-A")
+    detail = ok(client.get(f'/api/fieldwork/plots/{plot["id"]}'))
+    assert detail["summary"]["trees"] == 2
+    assert detail["summary"]["trees_without_plot_position"] == 0
+    inventory_trees = ok(client.get(f'/api/trees?site_id=site&survey_id={survey["id"]}'))
+    tree_row = next(item for item in inventory_trees if item["tag"] == "TREE-01")
+    tree_detail = ok(client.get(f'/api/trees/{tree_row["id"]}?survey_id={survey["id"]}'))
+    assert len(tree_detail["observation"]["branches"]) == 2
+
+    plot_row = next(item for item in detail["trees"] if item["tree"]["tag"] == "TREE-01")
+    corrected = ok(client.patch(f'/api/fieldwork/plot-trees/{plot_row["id"]}', json={
+        "revision": plot_row["revision"], "reason": "Koreksi diameter per batang",
+        "branches": [{"label": "Batang 1", "diameter_cm": 21}, {"label": "Batang 2", "diameter_cm": 31}],
+    }))
+    corrected_branches = corrected["observation"]["branches"]
+    assert [round(item["diameter_cm"]) for item in corrected_branches] == [21, 31]
+    assert abs(corrected["observation"]["dbh_cm"] - math.sqrt(21**2 + 31**2)) < 0.001
+
+
+def test_inventory_import_keeps_direct_gps_plot_rows_editable(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][0]
+    source = "plot,tag,species,longitude,latitude,dbh_cm\nPLOT-GPS,GPS-01,Shorea sp.,110.287,-7.886,24\n"
+    staged = ok(client.post(
+        "/api/imports/preview",
+        data={"site_id": "site", "survey_id": survey["id"]},
+        files={"file": ("gps.csv", source, "text/csv")},
+    ))
+    assert not staged["errors"] and staged["preview"][0]["plot"]["longitude"] is None
+    result = ok(client.post(f'/api/imports/{staged["id"]}/commit'))
+    record = result["plot_record_ids"][0]
+    detail = ok(client.get(f'/api/fieldwork/surveys/{survey["id"]}'))
+    plot = next(item for item in detail["plots"] if item["code"] == "PLOT-GPS")
+    assert plot["warnings"] and plot["summary"]["trees_without_plot_position"] == 1
+    row = plot["trees"][0]
+    assert row["x_m"] is None and row["y_m"] is None
+    edited = ok(client.patch(f'/api/fieldwork/plot-trees/{record}', json={
+        "revision": row["revision"], "reason": "Koreksi pengukuran", "dbh_cm": 25,
+    }))
+    assert edited["observation"]["dbh_cm"] == 25
+
+
+
+def test_inventory_import_rejects_conflicting_plot_orientation(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][0]
+    source = (
+        "plot,tag,species,longitude,latitude,dbh_cm,plot_bearing_deg\n"
+        "PLOT-ORIENT,TREE-01,Shorea sp.,110.287,-7.886,24,90\n"
+        "PLOT-ORIENT,TREE-02,Gonystylus sp.,110.288,-7.887,25,180\n"
+    )
+    staged = ok(client.post(
+        "/api/imports/preview",
+        data={"site_id": "site", "survey_id": survey["id"]},
+        files={"file": ("orientation.csv", source, "text/csv")},
+    ))
+    assert staged["valid_rows"] == 0
+    assert len(staged["errors"]) == 2
+    assert all("arah sumbu" in error["message"].lower() for error in staged["errors"])
+
+
+def test_inventory_import_rejects_duplicate_stem_identifier(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][0]
+    source = (
+        "plot,tag,species,stem_no,dbh_cm,longitude,latitude\n"
+        "PLOT-STEM,TREE-01,Shorea sp.,1,20,110.287,-7.886\n"
+        "PLOT-STEM,TREE-01,Shorea sp.,1,30,110.287,-7.886\n"
+    )
+    staged = ok(client.post(
+        "/api/imports/preview",
+        data={"site_id": "site", "survey_id": survey["id"]},
+        files={"file": ("duplicate-stem.csv", source, "text/csv")},
+    ))
+    assert staged["valid_rows"] == 0
+    assert len(staged["errors"]) == 2
+    assert all("nomor batang yang sama" in error["message"].lower() for error in staged["errors"])

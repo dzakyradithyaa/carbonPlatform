@@ -163,7 +163,8 @@ def tree_input(tree, obs, survey):
         "tree": {"id": tree.id, "tag": tree.tag, "species": tree.species, "revision": tree.revision,
                  "latitude": tree.latitude, "longitude": tree.longitude, "plot": tree.plot},
         "observation": {"id": obs.id, "revision": obs.revision, "observed_at": obs.observed_at,
-                        "dbh_cm": obs.dbh_cm, "height_m": obs.height_m, "condition": obs.condition,
+                        "dbh_cm": obs.dbh_cm, "branches": getattr(obs, "branches", []) or [],
+                        "height_m": obs.height_m, "condition": obs.condition,
                         "measurement_method": getattr(obs, "measurement_method", None)},
         "survey": {"id": survey.id, "acquired_at": survey.acquired_at},
     }

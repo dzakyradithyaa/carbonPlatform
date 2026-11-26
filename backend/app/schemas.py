@@ -124,10 +124,16 @@ class TreePatch(Input):
     _geometry = field_validator("crown_geojson")(validate_geometry)
 
 
+class BranchInput(Input):
+    label: str = Field(default="", max_length=120)
+    diameter_cm: float = Field(gt=0, le=1000)
+
+
 class ObservationInput(Input):
     survey_id: str
     observed_at: date | datetime
     dbh_cm: float | None = Field(default=None, gt=0, le=1000)
+    branches: list[BranchInput] = Field(default_factory=list, max_length=100)
     height_m: float | None = Field(default=None, gt=0, le=150)
     condition: Condition = "unknown"
     notes: str = Field(default="", max_length=20000)
@@ -140,6 +146,7 @@ class ObservationCorrection(Input):
     reason: str = Field(min_length=3, max_length=2000)
     observed_at: date | datetime | None = None
     dbh_cm: float | None = Field(default=None, gt=0, le=1000)
+    branches: list[BranchInput] | None = Field(default=None, max_length=100)
     height_m: float | None = Field(default=None, gt=0, le=150)
     condition: Condition | None = None
     notes: str | None = Field(default=None, max_length=20000)

@@ -106,6 +106,9 @@ class Observation(Base):
     survey_id: Mapped[str] = mapped_column(ForeignKey("surveys.id"), index=True)
     observed_at: Mapped[str] = mapped_column(String(40))
     dbh_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Per-stem diameters are retained so the carbon module can use Σ(d²)
+    # rather than treating a multi-stem tree as one summed diameter.
+    branches: Mapped[list] = mapped_column(JSON, default=list)
     height_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     condition: Mapped[str] = mapped_column(String(24), default="unknown")
     notes: Mapped[str] = mapped_column(Text, default="")
