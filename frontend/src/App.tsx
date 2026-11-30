@@ -40,7 +40,7 @@ export default function App() {
     [condition, setCondition] = useState(""),
     [reviewStatus, setReviewStatus] = useState(""),
     [plot, setPlot] = useState(""),
-    [colorMode, setColorMode] = useState("plot_grid"),
+    [colorMode, setColorMode] = useState("condition"),
     [mode, setMode] = useState("map"),
     [showFilters, setShowFilters] = useState(false),
     [showTable, setShowTable] = useState(false),
@@ -125,6 +125,12 @@ export default function App() {
     let active = true;
     setTreesLoading(true);
     setError("");
+    // Avoid showing the previous monitoring snapshot while the new survey
+    // request is in flight.
+    setTrees([]);
+    setEstimates([]);
+    setLayers([]);
+    setScans([]);
     Promise.all([
       api<Tree[]>(`/trees?${query({ site_id: site.id, survey_id: surveyId })}`),
       api<Scan[]>(`/scans?site_id=${site.id}`),
@@ -223,29 +229,15 @@ export default function App() {
   // Karbon per pohon untuk peta, tabel, dan petak plot.
   // Hasil hitung otomatis (belum disetujui) ikut ditampilkan; kalau sebuah pohon
   // punya estimasi yang sudah disetujui, nilai itulah yang dipakai.
-  const carbonEstimateByTree = new Map<string, any>();
-  for (const estimate of estimates) {
-    if (
-      !estimate?.tree_id ||
-      estimate.carbon_kg == null ||
-      !Number.isFinite(Number(estimate.carbon_kg))
-    )
-      continue;
-    const current = carbonEstimateByTree.get(String(estimate.tree_id));
-    const candidateIsApproved =
-      estimate.status === "approved" && !estimate.stale;
-    const currentIsApproved = current?.status === "approved" && !current?.stale;
-    // Samakan dengan TreePanel: utamakan approved yang tidak stale; bila belum
-    // ada, gunakan estimasi pertama yang tersedia, termasuk fallback stale.
-    if (!current || (candidateIsApproved && !currentIsApproved)) {
-      carbonEstimateByTree.set(String(estimate.tree_id), estimate);
-    }
-  }
   const carbonValues = Object.fromEntries(
-    [...carbonEstimateByTree.entries()].map(([treeId, estimate]) => [
-      treeId,
-      Number(estimate.carbon_kg),
-    ])
+    [...estimates]
+      .reverse()
+      .filter((e) => !e.stale && e.carbon_kg != null)
+      .sort(
+        (a, b) =>
+          Number(a.status === "approved") - Number(b.status === "approved")
+      )
+      .map((e) => [e.tree_id, e.carbon_kg])
   );
 
   if (loading)
@@ -462,7 +454,6 @@ export default function App() {
               onRefresh={() => setRefresh((n) => n + 1)}
               onSurveysChanged={refreshAll}
               onOpenTree={openTree}
-              onOpenCarbon={() => navigate("carbon")}
               notify={notify}
             />
           ) : page === "data" ? (
@@ -500,7 +491,6 @@ export default function App() {
               onSurvey={setSurveyId}
               selectedTreeIds={areaIds || undefined}
               onTreeSelect={openTree}
-              onRefresh={() => setRefresh((n) => n + 1)}
               notify={notify}
               reportsOnly={page === "reports"}
             />

@@ -6463,3 +6463,126 @@ pre {
     justify-content: center;
   }
 }
+
+/* PRIME SteP – compact, responsive fieldwork protocol explanation */
+.fieldwork-purpose {
+  margin: -10px 0 20px;
+  padding: 14px 16px 12px;
+  border: 1px solid #e1e9e2;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f8fbf8 0%, #ffffff 72%);
+}
+.fieldwork-purpose-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.fieldwork-purpose-heading strong {
+  color: #244c31;
+  font-size: 13px;
+}
+.fieldwork-purpose-heading > span,
+.fieldwork-purpose > p {
+  color: #738078;
+  font-size: 11.5px;
+}
+.fieldwork-purpose-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.fieldwork-purpose-steps > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e8eee9;
+  border-radius: 9px;
+  background: #fff;
+}
+.fieldwork-purpose-steps > div > b {
+  color: #6d9275;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.fieldwork-purpose-steps > div span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.fieldwork-purpose-steps strong {
+  color: #34443a;
+  font-size: 11.5px;
+}
+.fieldwork-purpose-steps small {
+  color: #87918a;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.fieldwork-purpose > p {
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+.fieldwork-purpose > p strong {
+  color: #456c4d;
+}
+.fieldwork-page .stats-grid {
+  gap: 9px;
+  margin-bottom: 16px;
+}
+.fieldwork-page .stat-card {
+  padding: 12px 14px;
+  border-radius: 9px;
+}
+.fieldwork-page .stat-card > strong {
+  font-size: 23px;
+  margin: 8px 0 5px;
+}
+.fieldwork-page .plot-list {
+  min-width: 0;
+}
+.fieldwork-page .plot-list-item {
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 11px;
+}
+.fieldwork-page .plot-list-item .grow {
+  min-width: 0;
+}
+.fieldwork-page .plot-list-item strong,
+.fieldwork-page .plot-list-item small {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .fieldwork-purpose-steps {
+    grid-template-columns: 1fr;
+  }
+  .fieldwork-purpose {
+    padding: 12px;
+    margin-top: -6px;
+  }
+  .fieldwork-page .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fieldwork-page .stat-card {
+    padding: 10px 11px;
+  }
+  .fieldwork-page .stat-card > strong {
+    font-size: 21px;
+  }
+}
+@media (max-width: 420px) {
+  .fieldwork-page .stats-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .fieldwork-page .stat-title {
+    font-size: 10.5px;
+  }
+  .fieldwork-page .stat-card > span {
+    font-size: 10px;
+  }
+}

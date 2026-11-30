@@ -17,8 +17,9 @@ from shapely.geometry import shape
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 from .auth import ALLOWED_ORIGINS, COOKIE_SECURE, CSRF_COOKIE, SESSION_COOKIE, check_origin, current_user, digest, ensure_site_access, password_hash, require_admin, require_editor, require_reviewer, verify_password
-from .db import ASSET_DIR, get_db
+from .db import ASSET_DIR, Base, get_db
 from .models import Attachment, AuditEvent, DatasetLayer, ImportBatch, LoginSession, Membership, Observation, Site, Survey, Tree, TreeGeometryRevision, User, now, uid
+from .carbon_models import CarbonEstimate, CarbonRun
 from .schemas import BatchReviewInput, LayerInput, LoginInput, ObservationCorrection, ObservationInput, ReviewInput, SiteInput, SurveyInput, SurveyPatch, TreeInput, TreePatch, UserInput, UserPatch
 
 router = APIRouter(prefix="/api")
@@ -234,6 +235,15 @@ def trees(site_id: str, survey_id: str | None = None, q: str = "", condition: st
     if survey_id:
         get_survey(db, user, survey_id, site_id)
     query = select(Tree).where(Tree.site_id == site_id)
+    # A selected survey is a distinct monitoring snapshot. Return only trees
+    # that have an observation in that survey; otherwise points from older or
+    # other surveys leak into the active map because Tree rows are site-level.
+    if survey_id:
+        query = query.where(
+            Tree.id.in_(
+                select(Observation.tree_id).where(Observation.survey_id == survey_id)
+            )
+        )
     if not include_archived:
         query = query.where(Tree.archived.is_(False))
     if q:
@@ -633,7 +643,7 @@ def _norm_col_key(raw: str) -> str:
 
 
 def import_summary(batch):
-    return {"id": batch.id, "filename": batch.filename, "valid_rows": len(batch.rows), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "result": batch.result}
+    return {"id": batch.id, "site_id": batch.site_id, "survey_id": batch.survey_id, "filename": batch.filename, "sha256": batch.sha256, "valid_rows": len(batch.rows), "row_count": len(batch.rows), "observations_count": sum(1 for row in batch.rows if row.get("observation")), "carbon_input_count": sum(1 for row in batch.rows if row.get("carbon_kg") is not None), "error_count": len(batch.errors or []), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "created_at": batch.created_at, "committed_at": batch.committed_at, "result": batch.result}
 
 
 @router.post("/imports/preview")
@@ -820,6 +830,73 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
 def imports(site_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     ensure_site_access(db, user, site_id)
     return [import_summary(row) for row in db.scalars(select(ImportBatch).where(ImportBatch.site_id == site_id).order_by(ImportBatch.created_at.desc()))]
+
+
+@router.get("/imports/{batch_id}")
+def import_detail(batch_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    batch = db.get(ImportBatch, batch_id)
+    if not batch:
+        raise HTTPException(404, "Riwayat impor tidak ditemukan.")
+    ensure_site_access(db, user, batch.site_id)
+    output = import_summary(batch)
+    output["preview"] = batch.rows[:200]
+    output["preview_truncated"] = len(batch.rows) > 200
+    output["row_count"] = len(batch.rows)
+    output["observations_count"] = sum(1 for row in batch.rows if row.get("observation"))
+    output["carbon_input_count"] = sum(1 for row in batch.rows if row.get("carbon_kg") is not None)
+    return output
+
+
+@router.delete("/imports/{batch_id}")
+def delete_import(batch_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
+    if not batch:
+        raise HTTPException(404, "Riwayat impor tidak ditemukan atau sudah dihapus.")
+    ensure_site_access(db, user, batch.site_id)
+
+    tree_ids = list((batch.result or {}).get("tree_ids") or []) if batch.status == "committed" else []
+    trees = list(db.scalars(select(Tree).where(Tree.id.in_(tree_ids), Tree.site_id == batch.site_id))) if tree_ids else []
+    actual_tree_ids = [tree.id for tree in trees]
+
+    if actual_tree_ids:
+        # Fieldwork models are declared in fieldwork.py, which imports this module;
+        # resolve its table at request time to avoid a circular module import.
+        plot_tree_table = Base.metadata.tables.get("plot_tree_records")
+        if plot_tree_table is not None and "tree_id" in plot_tree_table.c:
+            db.execute(plot_tree_table.delete().where(plot_tree_table.c.tree_id.in_(actual_tree_ids)))
+
+        # Preserve audit history while detaching events from trees that are being removed.
+        for event in db.scalars(select(AuditEvent).where(AuditEvent.tree_id.in_(actual_tree_ids))):
+            event.tree_id = None
+
+        # Carbon estimates are tied to both a tree and its observation. Remove only
+        # estimates belonging to these imported trees, then keep run history readable.
+        estimate_rows = list(db.scalars(select(CarbonEstimate).where(CarbonEstimate.tree_id.in_(actual_tree_ids))))
+        estimate_ids = {estimate.id for estimate in estimate_rows}
+        for estimate in estimate_rows:
+            db.delete(estimate)
+        if estimate_ids:
+            for run in db.scalars(select(CarbonRun).where(CarbonRun.site_id == batch.site_id)):
+                run.estimate_ids = [estimate_id for estimate_id in (run.estimate_ids or []) if estimate_id not in estimate_ids]
+
+        for attachment in db.scalars(select(Attachment).where(Attachment.tree_id.in_(actual_tree_ids))):
+            db.delete(attachment)
+        observations = list(db.scalars(select(Observation).where(Observation.tree_id.in_(actual_tree_ids))))
+        # Break self-referential supersedes links before deleting observations.
+        for observation in observations:
+            observation.supersedes_id = None
+        db.flush()
+        for observation in observations:
+            db.delete(observation)
+        for revision in db.scalars(select(TreeGeometryRevision).where(TreeGeometryRevision.tree_id.in_(actual_tree_ids))):
+            db.delete(revision)
+        for tree in trees:
+            db.delete(tree)
+
+    audit(db, user, batch.site_id, "import.deleted", after={"batch_id": batch.id, "filename": batch.filename, "status": batch.status, "trees_deleted": len(actual_tree_ids)}, reason="Import batch and its imported inventory records deleted")
+    db.delete(batch)
+    db.commit()
+    return {"id": batch_id, "trees_deleted": len(actual_tree_ids), "observations_deleted": len(observations) if actual_tree_ids else 0, "carbon_estimates_deleted": len(estimate_ids) if actual_tree_ids else 0, "status": "deleted"}
 
 
 def safe_csv_cell(value):

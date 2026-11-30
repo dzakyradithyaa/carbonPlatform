@@ -89,9 +89,14 @@ export default function FieldworkPage({
   useEffect(() => {
     if (!survey) {
       setData(null);
+      setPlotId("");
       return;
     }
     let active = true;
+    // Clear the previous survey immediately so its plots never flash while
+    // the newly selected survey is loading.
+    setData(null);
+    setPlotId("");
     setLoading(true);
     setError("");
     api(`/fieldwork/surveys/${survey.id}`)
@@ -192,6 +197,45 @@ export default function FieldworkPage({
           </div>
         )}
       </div>
+      {survey && (
+        <section
+          className="fieldwork-purpose"
+          aria-label="Tujuan protokol lapangan"
+        >
+          <div className="fieldwork-purpose-heading">
+            <strong>Untuk apa halaman ini?</strong>
+            <span>Rencana dan catatan pelaksanaan pengukuran lapangan</span>
+          </div>
+          <div className="fieldwork-purpose-steps">
+            <div>
+              <b>01</b>
+              <span>
+                <strong>Rencanakan titik</strong>
+                <small>Lokasi, jadwal, dan desain plot sampel</small>
+              </span>
+            </div>
+            <div>
+              <b>02</b>
+              <span>
+                <strong>Catat pengukuran</strong>
+                <small>Inventaris pohon (AGB) dan sampel tanah (SOC)</small>
+              </span>
+            </div>
+            <div>
+              <b>03</b>
+              <span>
+                <strong>Tinjau kelengkapan</strong>
+                <small>Status, validasi, dan ekspor data lapangan</small>
+              </span>
+            </div>
+          </div>
+          <p>
+            Halaman ini mengelola proses pengumpulan data. Perhitungan karbon
+            dan hasil analisis dilakukan pada halaman{" "}
+            <strong>Analisis Karbon</strong>.
+          </p>
+        </section>
+      )}
       <ErrorNote message={error} />
       {!survey ? (
         <section className="surface">

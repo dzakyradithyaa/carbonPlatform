@@ -60,9 +60,12 @@ def _counts(db: Session, site_id: str) -> dict:
         "trees": len(tree_ids),
         "scans": len(scan_ids),
         "carbon_models": len(model_ids),
+        # Only estimates explicitly marked as seeded demo data are candidates.
+        # User-created analysis results must survive even when they reference a
+        # demo-site tree or a demo model selected for a real analysis.
         "carbon_estimates": db.scalar(select(func.count()).select_from(CarbonEstimate).where(
             CarbonEstimate.site_id == site_id,
-            (CarbonEstimate.is_demo.is_(True)) | (CarbonEstimate.tree_id.in_(tree_ids) if tree_ids else False) | (CarbonEstimate.model_id.in_(model_ids) if model_ids else False),
+            CarbonEstimate.is_demo.is_(True),
         )) or 0,
         "warning": "Hanya data sintetis bawaan aplikasi yang akan dihapus. Data impor/manual, situs, survei, dan riwayat audit dipertahankan.",
     }
@@ -133,16 +136,16 @@ def delete_demo_fixtures(
         CarbonBaseline.site_id == site_id,
         CarbonBaseline.is_demo.is_(True),
     ))
-    estimate_filter = (CarbonEstimate.site_id == site_id) & (
-        (CarbonEstimate.is_demo.is_(True))
-        | (CarbonEstimate.tree_id.in_(tree_ids) if tree_ids else False)
-        | (CarbonEstimate.model_id.in_(model_ids) if model_ids else False)
-    )
-    db.execute(delete_stmt(CarbonEstimate).where(estimate_filter))
+    # Do not infer that a calculation result is demo data from its tree/model
+    # relation. Analysis runs created by users may legitimately use seeded
+    # inventory or a seeded template and must remain in history.
+    db.execute(delete_stmt(CarbonEstimate).where(
+        CarbonEstimate.site_id == site_id,
+        CarbonEstimate.is_demo.is_(True),
+    ))
     db.execute(delete_stmt(CarbonRun).where(
         CarbonRun.site_id == site_id,
-        (CarbonRun.model_id.in_(model_ids) if model_ids else CarbonRun.id == "")
-        | CarbonRun.idempotency_key.like("demo-%"),
+        CarbonRun.idempotency_key.like("demo-%"),
     ))
     if model_ids:
         db.execute(delete_stmt(CarbonModel).where(CarbonModel.id.in_(model_ids)))

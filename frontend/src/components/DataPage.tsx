@@ -13,6 +13,9 @@ import {
   FileCheck2,
   AlertCircle,
   Trash2,
+  Search,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import type { Site, Survey, User } from "../types";
 import { formatDate, statusLabels } from "../types";
@@ -213,18 +216,20 @@ export default function DataPage({
   const [dialog, setDialog] = useState("");
   const [layers, setLayers] = useState<any[]>([]);
   const [imports, setImports] = useState<any[]>([]);
+  const [carbonEstimates, setCarbonEstimates] = useState<any[]>([]);
+  const [currentTrees, setCurrentTrees] = useState<any[]>([]);
+  const [importSearch, setImportSearch] = useState("");
+  const [expandedImportIds, setExpandedImportIds] = useState<string[]>([]);
+  const [importDetails, setImportDetails] = useState<Record<string, any>>({});
+  const [loadingImportId, setLoadingImportId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Survey | undefined>();
   const [refresh, setRefresh] = useState(0);
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
+  const [expandedSurveyIds, setExpandedSurveyIds] = useState<string[]>([]);
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
-  const [demoSummary, setDemoSummary] = useState<any | null>(null);
-  const [demoBusy, setDemoBusy] = useState(false);
-
   const canEdit = user.role !== "viewer";
-  const canCleanDemo =
-    site.is_demo && ["admin", "researcher"].includes(user.role);
 
   useEffect(() => {
     setError("");
@@ -235,26 +240,21 @@ export default function DataPage({
       api<any[]>(`/imports?site_id=${site.id}`)
         .then(setImports)
         .catch((e) => setError(e.message));
+    } else {
+      setImports([]);
     }
-  }, [site.id, refresh, canEdit]);
-
-  useEffect(() => {
-    if (!canCleanDemo) {
-      setDemoSummary(null);
-      return;
+    if (survey) {
+      api<any[]>(`/carbon/estimates?${query({ site_id: site.id })}`)
+        .then(setCarbonEstimates)
+        .catch(() => setCarbonEstimates([]));
+      api<any[]>(`/trees?${query({ site_id: site.id, survey_id: survey.id })}`)
+        .then(setCurrentTrees)
+        .catch(() => setCurrentTrees([]));
+    } else {
+      setCarbonEstimates([]);
+      setCurrentTrees([]);
     }
-    let alive = true;
-    api<any>(`/sites/${encodeURIComponent(site.id)}/demo-fixtures`)
-      .then((summary) => {
-        if (alive) setDemoSummary(summary);
-      })
-      .catch(() => {
-        if (alive) setDemoSummary(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [site.id, canCleanDemo, refresh]);
+  }, [site.id, survey?.id, refresh, canEdit]);
 
   const saved = () => {
     setDialog("");
@@ -262,6 +262,25 @@ export default function DataPage({
     setRefresh((n) => n + 1);
     onRefresh();
   };
+
+  async function toggleImportDetails(batch: any) {
+    const isExpanded = expandedImportIds.includes(batch.id);
+    if (isExpanded) {
+      setExpandedImportIds((ids) => ids.filter((id) => id !== batch.id));
+      return;
+    }
+    setExpandedImportIds((ids) => [...ids, batch.id]);
+    if (importDetails[batch.id]) return;
+    setLoadingImportId(batch.id);
+    try {
+      const detail = await api<any>(`/imports/${encodeURIComponent(batch.id)}`);
+      setImportDetails((current) => ({ ...current, [batch.id]: detail }));
+    } catch (e: any) {
+      setError(e?.message || "Detail riwayat impor gagal dimuat.");
+    } finally {
+      setLoadingImportId(null);
+    }
+  }
 
   async function deleteImportBatch(batch: any) {
     const committed = batch.status === "committed";
@@ -297,47 +316,6 @@ export default function DataPage({
     }
   }
 
-  async function deleteDemoFixtures() {
-    if (!demoSummary) return;
-    const count = Number(demoSummary.trees || 0);
-    const scans = Number(demoSummary.scans || 0);
-    const carbon = Number(demoSummary.carbon_estimates || 0);
-    const message =
-      `Hapus data demonstrasi sintetis dari situs "${site.name}"?\n\n` +
-      `${count} pohon sintetis, ${scans} scan LiDAR demonstrasi, dan ${carbon} estimasi karbon demonstrasi akan dihapus.\n\n` +
-      `Data CSV/Excel yang Anda unggah, pohon manual, situs, survei, plot lapangan, dan riwayat audit akan dipertahankan.\n\n` +
-      `Penghapusan ini permanen dan tidak dapat dibatalkan.`;
-    if (!window.confirm(message)) return;
-    setDemoBusy(true);
-    setError("");
-    try {
-      const result = await api<any>(
-        `/sites/${encodeURIComponent(site.id)}/demo-fixtures`,
-        {
-          method: "DELETE",
-        }
-      );
-      setDemoSummary({
-        ...demoSummary,
-        trees: 0,
-        scans: 0,
-        carbon_models: 0,
-        carbon_estimates: 0,
-      });
-      setRefresh((value) => value + 1);
-      onRefresh();
-      notify(
-        `Data demonstrasi dibersihkan: ${result.trees_deleted || 0} pohon, ${
-          result.scans_deleted || 0
-        } scan LiDAR, dan ${result.carbon_models_deleted || 0} model karbon.`
-      );
-    } catch (e: any) {
-      setError(e?.message || "Gagal menghapus data demonstrasi.");
-    } finally {
-      setDemoBusy(false);
-    }
-  }
-
   return (
     <div
       style={{
@@ -351,88 +329,6 @@ export default function DataPage({
         gap: 18,
       }}
     >
-      {canCleanDemo && demoSummary && (
-        <section
-          style={{
-            border: "1px solid #e5c98d",
-            borderRadius: 10,
-            background: "#fffaf0",
-            padding: "14px 16px",
-            display: "flex",
-            alignItems: isMobile ? "stretch" : "center",
-            justifyContent: "space-between",
-            flexDirection: isMobile ? "column" : "row",
-            gap: 12,
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <strong
-              style={{ display: "block", fontSize: 13, color: "#684b11" }}
-            >
-              Data demonstrasi bawaan aplikasi
-            </strong>
-            <p
-              style={{
-                margin: "4px 0 0",
-                fontSize: 12,
-                lineHeight: 1.5,
-                color: "#765e2c",
-              }}
-            >
-              Situs ini berisi fixture sintetis yang bukan hasil unggahan CSV.
-              Saat ini terdapat {demoSummary.trees || 0} pohon sintetis,{" "}
-              {demoSummary.scans || 0} scan LiDAR, dan{" "}
-              {demoSummary.carbon_estimates || 0} estimasi karbon demonstrasi.
-              Pembersihan hanya menyasar fixture tersebut.
-            </p>
-            <p
-              style={{
-                margin: "5px 0 0",
-                fontSize: 11,
-                lineHeight: 1.45,
-                color: "#806c45",
-              }}
-            >
-              Agar tidak dibuat ulang saat aplikasi restart, set{" "}
-              <code>DEMO_SEED=false</code> di file <code>.env</code> sebelum
-              membersihkan.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={
-              demoBusy ||
-              (!demoSummary.trees &&
-                !demoSummary.scans &&
-                !demoSummary.carbon_models &&
-                !demoSummary.carbon_estimates)
-            }
-            onClick={deleteDemoFixtures}
-            style={{
-              height: 36,
-              padding: "0 12px",
-              borderRadius: 7,
-              border: "1px solid #c85a4e",
-              background: demoBusy ? "#f7e4e1" : "#fff",
-              color: "#a33328",
-              fontFamily: FONT_STACK,
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: demoBusy ? "wait" : "pointer",
-              whiteSpace: "nowrap",
-              flex: "none",
-            }}
-          >
-            <span
-              style={{ display: "inline-flex", alignItems: "center", gap: 7 }}
-            >
-              <Trash2 size={14} />{" "}
-              {demoBusy ? "Membersihkan…" : "Hapus data seeding"}
-            </span>
-          </button>
-        </section>
-      )}
-
       {/* Header Satu Halaman */}
       <div
         style={{
@@ -563,13 +459,14 @@ export default function DataPage({
               display: "grid",
               gridTemplateColumns: isMobile
                 ? "1fr"
-                : "repeat(auto-fill, minmax(290px, 1fr))",
+                : "repeat(auto-fill, minmax(min(100%, 250px), 1fr))",
               gap: 12,
             }}
           >
             {surveys.map((s) => {
               const isSelected = survey?.id === s.id;
               const isHovered = hoveredCard === s.id;
+              const isExpanded = expandedSurveyIds.includes(s.id);
               return (
                 <article
                   key={s.id}
@@ -585,10 +482,11 @@ export default function DataPage({
                         : "#e1e4e7"
                     }`,
                     borderRadius: 10,
-                    padding: "14px 16px",
+                    padding: "11px 13px",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 10,
+                    gap: 8,
+                    minWidth: 0,
                     boxShadow: isSelected
                       ? "0 4px 14px rgba(30, 86, 49, 0.08)"
                       : "none",
@@ -645,16 +543,20 @@ export default function DataPage({
                     </p>
                   </div>
 
-                  <div
-                    style={{
-                      fontSize: 12,
-                      lineHeight: 1.45,
-                      color: s.notes ? "#4b5563" : "#8c96a0",
-                      flex: 1,
-                    }}
-                  >
-                    {s.notes || "Belum ada catatan kampanye."}
-                  </div>
+                  {isExpanded && (
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        lineHeight: 1.45,
+                        color: s.notes ? "#4b5563" : "#8c96a0",
+                        padding: "8px 9px",
+                        borderRadius: 7,
+                        background: "#f7f9f8",
+                      }}
+                    >
+                      {s.notes || "Belum ada catatan kampanye."}
+                    </div>
+                  )}
 
                   <div
                     style={{
@@ -709,6 +611,29 @@ export default function DataPage({
                       )}
                     </button>
 
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedSurveyIds((current) =>
+                          current.includes(s.id)
+                            ? current.filter((id) => id !== s.id)
+                            : [...current, s.id]
+                        )
+                      }
+                      style={{
+                        height: 30,
+                        padding: "0 7px",
+                        border: 0,
+                        background: "transparent",
+                        color: "#68717a",
+                        fontFamily: "inherit",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {isExpanded ? "Ringkas" : "Detail"}
+                    </button>
                     {canEdit && (
                       <button
                         type="button"
@@ -971,86 +896,458 @@ export default function DataPage({
             )}
           </div>
 
+          {imports.length > 0 && (
+            <div style={{ position: "relative" }}>
+              <Search
+                size={15}
+                style={{
+                  position: "absolute",
+                  left: 11,
+                  top: 11,
+                  color: "#7a858d",
+                }}
+              />
+              <input
+                value={importSearch}
+                onChange={(event) => setImportSearch(event.target.value)}
+                placeholder="Cari nama file, survei, tag pohon, atau spesies…"
+                style={{ ...inputStyle, paddingLeft: 34, height: 38 }}
+              />
+            </div>
+          )}
           {imports.length ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {imports.map((b) => (
-                <div
-                  key={b.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    padding: "9px 11px",
-                    borderRadius: 8,
-                    background: "#f8faf9",
-                    border: "1px solid #eaeeec",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 7,
-                      background: "#eef1f4",
-                      color: "#3b434b",
-                      display: "grid",
-                      placeItems: "center",
-                      flex: "none",
-                    }}
-                  >
-                    <FileSpreadsheet size={16} />
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <strong
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              {imports
+                .filter((b) => {
+                  const q = importSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  const surveyName =
+                    surveys.find((item) => item.id === b.survey_id)?.name || "";
+                  const previewText = JSON.stringify(
+                    b.preview || []
+                  ).toLowerCase();
+                  return `${b.filename} ${surveyName} ${b.status} ${previewText}`
+                    .toLowerCase()
+                    .includes(q);
+                })
+                .map((b) => {
+                  const expanded = expandedImportIds.includes(b.id);
+                  const detail = importDetails[b.id] || b;
+                  const treeIds: string[] = b.result?.tree_ids || [];
+                  const estimateRows = carbonEstimates.filter((estimate) =>
+                    treeIds.includes(estimate.tree_id)
+                  );
+                  const carbonCount = estimateRows.length;
+                  const currentTreeIds = new Set(
+                    currentTrees.map((tree) => tree.id)
+                  );
+                  const linkedTreeCount = treeIds.filter((treeId) =>
+                    currentTreeIds.has(treeId)
+                  ).length;
+                  const approvedCarbonCount = estimateRows.filter(
+                    (estimate) => estimate.status === "approved"
+                  ).length;
+                  const surveyName =
+                    surveys.find((item) => item.id === b.survey_id)?.name ||
+                    "Survei tidak ditemukan";
+                  const previewRows = (detail.preview || b.preview || []).slice(
+                    0,
+                    200
+                  );
+                  return (
+                    <div
+                      key={b.id}
                       style={{
-                        display: "block",
-                        fontSize: 12.5,
-                        color: "#191919",
-                        whiteSpace: "nowrap",
+                        border: "1px solid #e3e8e5",
+                        borderRadius: 9,
                         overflow: "hidden",
-                        textOverflow: "ellipsis",
+                        background: "#fff",
                       }}
                     >
-                      {b.filename}
-                    </strong>
-                    <small style={{ fontSize: 11, color: "#68717a" }}>
-                      {b.valid_rows} baris valid · {formatDate(b.created_at)}
-                    </small>
-                  </div>
-                  <Badge value={b.status} />
-                  <button
-                    type="button"
-                    title={
-                      deletingBatchId === b.id
-                        ? "Menghapus…"
-                        : committedImportLabel(b.status)
-                    }
-                    aria-label={`Hapus impor ${b.filename}`}
-                    disabled={deletingBatchId !== null}
-                    onClick={() => deleteImportBatch(b)}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      flex: "none",
-                      display: "grid",
-                      placeItems: "center",
-                      borderRadius: 7,
-                      border: "1px solid #f0caca",
-                      background: "#fff7f7",
-                      color: "#b42318",
-                      cursor:
-                        deletingBatchId !== null ? "not-allowed" : "pointer",
-                      opacity: deletingBatchId !== null ? 0.55 : 1,
-                    }}
-                  >
-                    {deletingBatchId === b.id ? (
-                      <span style={{ fontSize: 10, fontWeight: 700 }}>…</span>
-                    ) : (
-                      <Trash2 size={15} />
-                    )}
-                  </button>
-                </div>
-              ))}
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: "11px 12px",
+                          background: "#fafcfb",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: 8,
+                            background: "#edf3ef",
+                            color: DARK_GREEN,
+                            display: "grid",
+                            placeItems: "center",
+                            flex: "none",
+                          }}
+                        >
+                          <FileSpreadsheet size={17} />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleImportDetails(b)}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            textAlign: "left",
+                            border: 0,
+                            padding: 0,
+                            background: "transparent",
+                            cursor: "pointer",
+                            color: "inherit",
+                          }}
+                        >
+                          <strong
+                            style={{
+                              display: "block",
+                              fontSize: 12.5,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {b.filename}
+                          </strong>
+                          <small
+                            style={{
+                              display: "block",
+                              marginTop: 3,
+                              fontSize: 10.5,
+                              color: "#68717a",
+                            }}
+                          >
+                            {formatDate(b.created_at)} · {b.valid_rows ?? 0}{" "}
+                            baris valid · {surveyName}
+                          </small>
+                        </button>
+                        <Badge value={b.status} />
+                        <button
+                          type="button"
+                          title={expanded ? "Tutup detail" : "Lihat detail"}
+                          onClick={() => toggleImportDetails(b)}
+                          style={{
+                            width: 31,
+                            height: 31,
+                            flex: "none",
+                            display: "grid",
+                            placeItems: "center",
+                            border: "1px solid #dce3df",
+                            borderRadius: 7,
+                            background: "#fff",
+                            color: "#3d4942",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {expanded ? (
+                            <ChevronUp size={15} />
+                          ) : (
+                            <ChevronDown size={15} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          title={
+                            deletingBatchId === b.id
+                              ? "Menghapus…"
+                              : committedImportLabel(b.status)
+                          }
+                          aria-label={`Hapus impor ${b.filename}`}
+                          disabled={deletingBatchId !== null}
+                          onClick={() => deleteImportBatch(b)}
+                          style={{
+                            width: 31,
+                            height: 31,
+                            flex: "none",
+                            display: "grid",
+                            placeItems: "center",
+                            borderRadius: 7,
+                            border: "1px solid #f0caca",
+                            background: "#fff7f7",
+                            color: "#b42318",
+                            cursor:
+                              deletingBatchId !== null
+                                ? "not-allowed"
+                                : "pointer",
+                            opacity: deletingBatchId !== null ? 0.55 : 1,
+                          }}
+                        >
+                          {deletingBatchId === b.id ? (
+                            <span style={{ fontSize: 10 }}>…</span>
+                          ) : (
+                            <Trash2 size={15} />
+                          )}
+                        </button>
+                      </div>
+                      {expanded && (
+                        <div
+                          style={{
+                            padding: 13,
+                            borderTop: "1px solid #e8ece9",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 12,
+                          }}
+                        >
+                          {loadingImportId === b.id && (
+                            <small style={{ color: "#6d786f" }}>
+                              Memuat detail riwayat impor…
+                            </small>
+                          )}
+                          <div
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns:
+                                "repeat(auto-fit, minmax(145px, 1fr))",
+                              gap: 8,
+                            }}
+                          >
+                            {[
+                              ["Survei sumber", surveyName],
+                              [
+                                "Status impor",
+                                b.status === "committed"
+                                  ? "Sudah disimpan ke inventaris"
+                                  : "Pratinjau · belum masuk inventaris",
+                              ],
+                              ["Pohon dibuat", String(treeIds.length)],
+                              [
+                                "Terhubung ke inventaris aktif",
+                                `${linkedTreeCount}/${treeIds.length} pohon`,
+                              ],
+                              [
+                                "Pengamatan",
+                                String(
+                                  b.result?.observations_created ??
+                                    detail.observations_count ??
+                                    0
+                                ),
+                              ],
+                              [
+                                "Hasil karbon",
+                                carbonCount
+                                  ? `${carbonCount} hasil · ${approvedCarbonCount} disetujui`
+                                  : "Belum dihitung",
+                              ],
+                              [
+                                "Baris bermasalah",
+                                String((b.errors || []).length),
+                              ],
+                            ].map(([label, value]) => (
+                              <div
+                                key={label}
+                                style={{
+                                  padding: "9px 10px",
+                                  borderRadius: 7,
+                                  background: "#f7f9f8",
+                                  border: "1px solid #edf0ee",
+                                }}
+                              >
+                                <small
+                                  style={{
+                                    display: "block",
+                                    fontSize: 10,
+                                    color: "#758078",
+                                    marginBottom: 4,
+                                  }}
+                                >
+                                  {label}
+                                </small>
+                                <strong
+                                  style={{
+                                    fontSize: 11.5,
+                                    lineHeight: 1.4,
+                                    color: "#26332b",
+                                  }}
+                                >
+                                  {value}
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              lineHeight: 1.5,
+                              color: "#59655e",
+                            }}
+                          >
+                            {b.status === "committed"
+                              ? "Data dari berkas ini sudah dibuat sebagai inventaris pohon."
+                              : "Berkas ini baru tersimpan sebagai pratinjau. Belum ada pohon yang ditambahkan ke peta atau inventaris."}
+                            {b.survey_id === survey?.id
+                              ? ` Batch ini berasal dari survei aktif dan ${linkedTreeCount} dari ${treeIds.length} pohonnya ditemukan pada inventaris aktif.`
+                              : " Batch ini berasal dari survei lain, bukan survei aktif."}
+                            {carbonCount > 0
+                              ? ` Ditemukan ${carbonCount} hasil karbon dari pohon batch ini, dengan ${approvedCarbonCount} hasil berstatus disetujui.`
+                              : " Belum ada hasil perhitungan karbon yang terhubung dengan pohon batch ini."}
+                          </div>
+                          <div>
+                            <strong
+                              style={{
+                                display: "block",
+                                fontSize: 11.5,
+                                marginBottom: 7,
+                              }}
+                            >
+                              Pratinjau data berkas
+                            </strong>
+                            {previewRows.length ? (
+                              <div
+                                style={{
+                                  overflowX: "auto",
+                                  border: "1px solid #e8ece9",
+                                  borderRadius: 7,
+                                }}
+                              >
+                                <table
+                                  style={{
+                                    width: "100%",
+                                    borderCollapse: "collapse",
+                                    fontSize: 10.5,
+                                    minWidth: 460,
+                                  }}
+                                >
+                                  <thead>
+                                    <tr style={{ background: "#f7f9f8" }}>
+                                      {[
+                                        "No.",
+                                        "Tag pohon",
+                                        "Plot",
+                                        "Spesies",
+                                        "DBH (cm)",
+                                        "Tinggi (m)",
+                                      ].map((head) => (
+                                        <th
+                                          key={head}
+                                          style={{
+                                            textAlign: "left",
+                                            padding: "8px 9px",
+                                            color: "#647068",
+                                            borderBottom: "1px solid #e5eae6",
+                                          }}
+                                        >
+                                          {head}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {previewRows
+                                      .filter(
+                                        (row: any) =>
+                                          !importSearch.trim() ||
+                                          JSON.stringify(row)
+                                            .toLowerCase()
+                                            .includes(
+                                              importSearch.trim().toLowerCase()
+                                            )
+                                      )
+                                      .slice(0, 20)
+                                      .map((row: any, index: number) => (
+                                        <tr key={`${b.id}-${row.row || index}`}>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.row || index + 1}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.tree?.tag || "—"}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.tree?.plot || "—"}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.tree?.species || "—"}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.observation?.dbh_cm ?? "—"}
+                                          </td>
+                                          <td
+                                            style={{
+                                              padding: "7px 9px",
+                                              borderBottom: "1px solid #f0f2f0",
+                                            }}
+                                          >
+                                            {row.observation?.height_m ?? "—"}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            ) : (
+                              <small style={{ color: "#78827b" }}>
+                                Pratinjau tidak tersedia.
+                              </small>
+                            )}
+                            {previewRows.length > 20 && (
+                              <small
+                                style={{
+                                  display: "block",
+                                  marginTop: 6,
+                                  color: "#7a857d",
+                                }}
+                              >
+                                Menampilkan maksimal 20 baris dari{" "}
+                                {detail.row_count ??
+                                  b.row_count ??
+                                  previewRows.length}{" "}
+                                baris data.{" "}
+                                {detail.preview_truncated
+                                  ? "Detail dibatasi agar halaman tetap ringan."
+                                  : ""}
+                              </small>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              {imports.filter((b) => {
+                const q = importSearch.trim().toLowerCase();
+                const surveyName =
+                  surveys.find((item) => item.id === b.survey_id)?.name || "";
+                return (
+                  !q ||
+                  `${b.filename} ${surveyName} ${JSON.stringify(
+                    b.preview || []
+                  )}`
+                    .toLowerCase()
+                    .includes(q)
+                );
+              }).length === 0 && (
+                <Empty title="Riwayat tidak ditemukan">
+                  Coba kata kunci lain.
+                </Empty>
+              )}
             </div>
           ) : (
             <Empty title="Belum ada riwayat impor">
