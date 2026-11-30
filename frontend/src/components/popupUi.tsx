@@ -5,12 +5,12 @@ import { createPortal } from "react-dom";
 /* Satu sumber gaya untuk semua popup: ukuran, padding, radius, font, warna. */
 
 export const PP = {
-  accent: "#1b5e3a", // hijau tua solid
+  accent: "#1b5e3a",
   text: "#1f2937",
   text2: "#6b7280",
   border: "#d9dce1",
   surface: "#ffffff",
-  soft: "#f3f4f6", // abu muda
+  soft: "#f3f4f6",
   danger: "#b42318",
   dangerBorder: "#e8b4ae",
 };
@@ -52,12 +52,14 @@ export function PopupShell({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 2147483647, // paling atas
+        zIndex: 2147483647,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         padding: 12,
-        background: "rgba(31, 41, 55, 0.5)",
+        background: "rgba(0, 0, 0, 0.28)",
+        WebkitBackdropFilter: "blur(6px)",
+        backdropFilter: "blur(6px)",
       }}
     >
       <style>{`
@@ -65,6 +67,13 @@ export function PopupShell({
           border-color: ${PP.accent}; box-shadow: 0 0 0 1px ${PP.accent};
         }
         .pp-field textarea { resize: vertical; }
+        .pp-close { transition: color 180ms ease, background 180ms ease; }
+        .pp-close:hover { color: ${PP.text}; background: #e5e7eb; }
+        .pp-close span { display: inline-block; transition: transform 260ms cubic-bezier(.2,.75,.25,1); }
+        .pp-close:hover span, .pp-close:focus-visible span { transform: rotate(180deg); }
+        @media (prefers-reduced-motion: reduce) {
+          .pp-close, .pp-close span { transition: none; }
+        }
       `}</style>
       <div
         role="dialog"
@@ -81,6 +90,7 @@ export function PopupShell({
           boxShadow: "0 10px 30px rgba(0, 0, 0, 0.2)",
           fontSize: 12,
           color: PP.text,
+          overflow: "hidden",
         }}
       >
         <div
@@ -92,7 +102,7 @@ export function PopupShell({
             padding: "10px 12px",
             background: PP.soft,
             borderBottom: `1px solid ${PP.border}`,
-            borderRadius: "10px 10px 0 0",
+            flex: "none",
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -108,21 +118,30 @@ export function PopupShell({
           <button
             type="button"
             aria-label="Tutup"
+            className="pp-close"
             onClick={onClose}
             style={{
+              width: 24,
+              height: 24,
+              flex: "none",
+              display: "grid",
+              placeItems: "center",
               border: 0,
+              borderRadius: 5,
               background: "transparent",
               color: PP.text2,
-              fontSize: 16,
+              fontSize: 17,
               lineHeight: 1,
               cursor: "pointer",
-              padding: 2,
+              padding: 0,
             }}
           >
-            ×
+            <span>×</span>
           </button>
         </div>
-        <div style={{ padding: 12, overflowY: "auto" }}>{children}</div>
+        <div style={{ padding: 12, overflowY: "auto", background: PP.surface }}>
+          {children}
+        </div>
       </div>
     </div>,
     document.body

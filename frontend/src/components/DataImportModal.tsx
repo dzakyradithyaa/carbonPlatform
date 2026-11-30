@@ -1713,7 +1713,9 @@ export default function DataImportModal({
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(0, 0, 0, 0.4)",
+        background: "rgba(0, 0, 0, 0.28)",
+        WebkitBackdropFilter: "blur(6px)",
+        backdropFilter: "blur(6px)",
         display: "grid",
         placeItems: "center",
         padding: 16,
@@ -1734,10 +1736,10 @@ export default function DataImportModal({
           maxHeight: "88vh",
           display: "flex",
           flexDirection: "column",
-          background: P.canvas,
-          borderRadius: 14,
-          border: `1px solid ${P.hairline}`,
-          boxShadow: "0 16px 40px rgba(0, 0, 0, 0.2)",
+          borderRadius: 10,
+          border: "1px solid #d9dce1",
+          background: "#ffffff",
+          boxShadow: "0 10px 30px rgba(0, 0, 0, 0.2)",
           overflow: "hidden",
         }}
       >
@@ -1749,8 +1751,9 @@ export default function DataImportModal({
             justifyContent: "space-between",
             gap: 12,
             flex: "none",
-            padding: "16px 10px 12px 16px",
-            background: P.canvas,
+            padding: "10px 12px",
+            background: "#f3f4f6",
+            borderBottom: "1px solid #d9dce1",
           }}
         >
           <div style={{ minWidth: 0 }}>
@@ -1758,10 +1761,10 @@ export default function DataImportModal({
               id="import-modal-title"
               style={{
                 margin: 0,
-                fontSize: 17,
+                fontSize: 14,
                 fontWeight: 600,
-                letterSpacing: -0.2,
-                color: P.text,
+                letterSpacing: -0.1,
+                color: "#1f2937",
               }}
             >
               Impor Data
@@ -1769,8 +1772,8 @@ export default function DataImportModal({
             <div
               style={{
                 marginTop: 2,
-                fontSize: 12.5,
-                color: P.text2,
+                fontSize: 11,
+                color: "#6b7280",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",

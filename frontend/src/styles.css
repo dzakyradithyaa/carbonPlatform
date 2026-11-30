@@ -2064,26 +2064,29 @@ pre {
   width: 15px;
   height: 15px;
 }
+/* Modal global: satu bahasa visual dengan PopupShell pada TreeEditor. */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: #15362963;
-  backdrop-filter: blur(4px);
+  background: rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   z-index: 100;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 16px;
 }
 .modal {
-  background: #fff;
+  background: #ffffff;
   width: 490px;
   max-width: 100%;
   max-height: 90vh;
   overflow: auto;
-  border-radius: 15px;
-  padding: 25px 28px;
-  box-shadow: 0 25px 80px #08211538;
+  border: 1px solid #d9dce1;
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
   scrollbar-width: thin;
 }
 .modal-wide {
@@ -2093,20 +2096,43 @@ pre {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  margin-bottom: 24px;
+  margin: -14px -16px 14px;
+  padding: 10px 12px;
   gap: 12px;
+  background: #f3f4f6;
+  border-bottom: 1px solid #d9dce1;
+  border-radius: 10px 10px 0 0;
 }
 .modal-head h2 {
-  font-size: 20px;
-  color: #3d6034;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #1f2937;
 }
 .modal-head p {
-  font-size: 12.5px;
-  color: #96a389;
-  margin-top: 7px;
+  font-size: 11px;
+  color: #6b7280;
+  margin-top: 2px;
 }
 .modal-head .icon-button {
-  margin: -4px -6px 0 0;
+  margin: -2px -3px 0 0;
+}
+
+/* Rotasi hanya pada ikon tombol tutup modal, bukan ikon aplikasi lainnya. */
+.modal-head .icon-button svg,
+[role="dialog"] button[title="Tutup"] svg,
+[role="dialog"] button[aria-label="Tutup"] svg {
+  transform: rotate(0deg);
+  transform-origin: center;
+  transition: transform 260ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.modal-head .icon-button:hover svg,
+.modal-head .icon-button:focus-visible svg,
+[role="dialog"] button[title="Tutup"]:hover svg,
+[role="dialog"] button[title="Tutup"]:focus-visible svg,
+[role="dialog"] button[aria-label="Tutup"]:hover svg,
+[role="dialog"] button[aria-label="Tutup"]:focus-visible svg {
+  transform: rotate(180deg);
 }
 .modal > p.muted {
   font-size: 13px;
@@ -2766,7 +2792,7 @@ pre {
     gap: 0;
   }
   .modal {
-    padding: 21px;
+    padding: 14px 16px;
     max-height: 92vh;
   }
   .modal-backdrop {
@@ -6461,128 +6487,5 @@ pre {
   .carbon-plot-review-heading .button {
     width: 100%;
     justify-content: center;
-  }
-}
-
-/* PRIME SteP – compact, responsive fieldwork protocol explanation */
-.fieldwork-purpose {
-  margin: -10px 0 20px;
-  padding: 14px 16px 12px;
-  border: 1px solid #e1e9e2;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #f8fbf8 0%, #ffffff 72%);
-}
-.fieldwork-purpose-heading {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-bottom: 12px;
-}
-.fieldwork-purpose-heading strong {
-  color: #244c31;
-  font-size: 13px;
-}
-.fieldwork-purpose-heading > span,
-.fieldwork-purpose > p {
-  color: #738078;
-  font-size: 11.5px;
-}
-.fieldwork-purpose-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
-}
-.fieldwork-purpose-steps > div {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid #e8eee9;
-  border-radius: 9px;
-  background: #fff;
-}
-.fieldwork-purpose-steps > div > b {
-  color: #6d9275;
-  font-size: 10px;
-  letter-spacing: 0.04em;
-}
-.fieldwork-purpose-steps > div span {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-.fieldwork-purpose-steps strong {
-  color: #34443a;
-  font-size: 11.5px;
-}
-.fieldwork-purpose-steps small {
-  color: #87918a;
-  font-size: 10.5px;
-  line-height: 1.4;
-}
-.fieldwork-purpose > p {
-  margin: 10px 0 0;
-  line-height: 1.5;
-}
-.fieldwork-purpose > p strong {
-  color: #456c4d;
-}
-.fieldwork-page .stats-grid {
-  gap: 9px;
-  margin-bottom: 16px;
-}
-.fieldwork-page .stat-card {
-  padding: 12px 14px;
-  border-radius: 9px;
-}
-.fieldwork-page .stat-card > strong {
-  font-size: 23px;
-  margin: 8px 0 5px;
-}
-.fieldwork-page .plot-list {
-  min-width: 0;
-}
-.fieldwork-page .plot-list-item {
-  min-width: 0;
-  gap: 8px;
-  padding: 10px 11px;
-}
-.fieldwork-page .plot-list-item .grow {
-  min-width: 0;
-}
-.fieldwork-page .plot-list-item strong,
-.fieldwork-page .plot-list-item small {
-  overflow-wrap: anywhere;
-}
-@media (max-width: 760px) {
-  .fieldwork-purpose-steps {
-    grid-template-columns: 1fr;
-  }
-  .fieldwork-purpose {
-    padding: 12px;
-    margin-top: -6px;
-  }
-  .fieldwork-page .stats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .fieldwork-page .stat-card {
-    padding: 10px 11px;
-  }
-  .fieldwork-page .stat-card > strong {
-    font-size: 21px;
-  }
-}
-@media (max-width: 420px) {
-  .fieldwork-page .stats-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 7px;
-  }
-  .fieldwork-page .stat-title {
-    font-size: 10.5px;
-  }
-  .fieldwork-page .stat-card > span {
-    font-size: 10px;
   }
 }
