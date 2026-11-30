@@ -134,8 +134,10 @@ class PlotTreeRecord(Base):
     tree_id: Mapped[str] = mapped_column(ForeignKey("trees.id"), index=True)
     created_tree: Mapped[bool] = mapped_column(Boolean, default=True)
     row_no: Mapped[int] = mapped_column(Integer)
-    x_m: Mapped[float] = mapped_column(Float)
-    y_m: Mapped[float] = mapped_column(Float)
+    # Nullable untuk inventaris yang hanya memiliki koordinat individu WGS84
+    # atau hanya titik pusat plot; tampilan lapangan tidak boleh menganggapnya 0,0.
+    x_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    y_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     circumference_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     height_method: Mapped[str] = mapped_column(String(40), default="range_finder")
     removed_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -362,14 +364,15 @@ def tree_position(plot, x_m, y_m):
 def resolve_dbh(dbh, circumference):
     if circumference is None:
         return dbh
-    derived = round(circumference / math.pi, 2)
+    # Konstanta DBH mengikuti persamaan yang dipakai pada skripsi Nyamplung.
+    derived = circumference / 3.14
     if dbh is not None and abs(derived - dbh) > 1:
-        raise ValueError(f"DBH {dbh:g} cm does not match circumference {circumference:g} cm (DBH = K/π = {derived:g} cm)")
+        raise ValueError(f"DBH {dbh:g} cm does not match circumference {circumference:g} cm (DBH = K/3.14 = {derived:g} cm)")
     return dbh if dbh is not None else derived
 
 
 def check_protocol(plot, x_m, y_m, dbh, missing_reason, large_enabled=None):
-    design = plot.design or PLOT_DESIGN
+    design = {**PLOT_DESIGN, **(plot.design or {})}
     large = plot.large_plot_enabled if large_enabled is None else large_enabled
     length = design["large_length_m"] if large else design["small_length_m"]
     if y_m > design["width_m"]:
@@ -381,7 +384,7 @@ def check_protocol(plot, x_m, y_m, dbh, missing_reason, large_enabled=None):
             raise ValueError("Record DBH or circumference, or explain why the diameter is missing")
         return
     if dbh < design["small_min_dbh_cm"]:
-        raise ValueError(f"The protocol records trees with DBH ≥ {design['small_min_dbh_cm']:g} cm (circumference ≥ {design['small_min_dbh_cm'] * math.pi:.0f} cm)")
+        raise ValueError(f"The protocol records trees with DBH ≥ {design['small_min_dbh_cm']:g} cm (circumference ≥ {design['small_min_dbh_cm'] * 3.14:.0f} cm)")
     if x_m > design["small_length_m"] and dbh < design["large_min_dbh_cm"]:
         raise ValueError(f"Beyond the {design['width_m']:g} × {design['small_length_m']:g} m plot only trees with DBH ≥ {design['large_min_dbh_cm']:g} cm are recorded")
 
@@ -392,7 +395,7 @@ def measurement_method(dbh, circumference, height_method):
 
 
 def expansion_factor(plot, dbh):
-    design = plot.design or PLOT_DESIGN
+    design = {**PLOT_DESIGN, **(plot.design or {})}
     if plot.large_plot_enabled and dbh >= design["large_min_dbh_cm"]:
         return 10000 / (design["width_m"] * design["large_length_m"])
     return 10000 / (design["width_m"] * design["small_length_m"])
@@ -428,12 +431,12 @@ def observation_date(plot, survey, value):
 
 def plot_warnings(db, plot):
     warnings = []
-    if plot.longitude is None:
-        return ["Plot GPS coordinate is missing; trees cannot be placed on the map until it is entered."]
+    if plot.longitude is None or plot.latitude is None:
+        return ["Plot GPS coordinate is incomplete; trees cannot be placed on the map until longitude and latitude are entered."]
     site = db.get(Site, plot.site_id)
-    if site:
+    if site and site.longitude is not None and site.latitude is not None:
         _, _, distance = _geod.inv(site.longitude, site.latitude, plot.longitude, plot.latitude)
-        if distance > 50_000:
+        if math.isfinite(distance) and distance > 50_000:
             warnings.append(f"Plot is {distance / 1000:.0f} km from the site centre. Check the coordinate system (UTM zone) and X/Y order.")
     return warnings
 
@@ -441,12 +444,33 @@ def plot_warnings(db, plot):
 # ---------------------------------------------------------------- views
 
 def tree_row_view(plot, record, tree, observation):
+    """Serialize one tally row without assuming plot-local offsets are present.
+
+    PlotTreeRecord.x_m/y_m were made nullable for imports that only contain
+    individual GPS or a shared plot coordinate. Comparing a nullable x_m with
+    the subplot boundary previously raised TypeError and returned HTTP 500 from
+    GET /fieldwork/surveys/{survey_id}.
+    """
     dbh = observation.dbh_cm if observation else None
-    return {**serialize(record), "tree": {"id": tree.id, "tag": tree.tag, "species": tree.species, "longitude": tree.longitude, "latitude": tree.latitude, "archived": tree.archived},
-            "observation": serialize(observation) if observation else None,
-            "basal_area_m2": round(math.pi * (dbh / 200) ** 2, 5) if dbh else None,
-            "expansion_factor": round(expansion_factor(plot, dbh), 3) if dbh else None,
-            "subplot": "large" if record.x_m > (plot.design or PLOT_DESIGN)["small_length_m"] else "small"}
+    design = {**PLOT_DESIGN, **(plot.design or {})}
+    subplot = (
+        "large" if record.x_m > design["small_length_m"] else "small"
+    ) if record.x_m is not None else None
+    return {
+        **serialize(record),
+        "tree": {
+            "id": tree.id,
+            "tag": tree.tag,
+            "species": tree.species,
+            "longitude": tree.longitude,
+            "latitude": tree.latitude,
+            "archived": tree.archived,
+        },
+        "observation": serialize(observation) if observation else None,
+        "basal_area_m2": round(math.pi * (dbh / 200) ** 2, 5) if dbh else None,
+        "expansion_factor": round(expansion_factor(plot, dbh), 3) if dbh else None,
+        "subplot": subplot,
+    }
 
 
 def sample_view(sample):
@@ -457,7 +481,13 @@ def plot_rows(db, user, plot):
     records = list(db.scalars(select(PlotTreeRecord).where(PlotTreeRecord.plot_id == plot.id).order_by(PlotTreeRecord.row_no)))
     trees = {tree.id: tree for tree in db.scalars(select(Tree).where(Tree.id.in_([r.tree_id for r in records])))} if records else {}
     observations = latest_observations(db, list(trees), plot.survey_id, user.role == "viewer")
-    return [tree_row_view(plot, record, trees[record.tree_id], observations.get(record.tree_id)) for record in records]
+    # Abaikan referensi pohon yatim dari data lama yang tidak lagi memiliki
+    # record trees. Satu referensi usang tidak boleh menggagalkan seluruh halaman.
+    return [
+        tree_row_view(plot, record, trees[record.tree_id], observations.get(record.tree_id))
+        for record in records
+        if record.tree_id in trees
+    ]
 
 
 def plot_samples(db, plot):
@@ -469,7 +499,7 @@ def summarize(plot, rows, samples):
     measured = [row for row in active if row["observation"] and row["observation"]["dbh_cm"]]
     stems = sum(row["expansion_factor"] for row in measured)
     basal = sum(row["expansion_factor"] * row["basal_area_m2"] for row in measured)
-    design = plot.design or PLOT_DESIGN
+    design = {**PLOT_DESIGN, **(plot.design or {})}
     heights = [row["observation"]["height_m"] for row in measured if row["observation"]["height_m"]]
     statuses = {}
     for row in active:
@@ -1058,5 +1088,3 @@ def export_tally(survey_id: str, sheet: str = Query(pattern="^(agb|soc|plots)$")
     writer.writeheader()
     writer.writerows({key: safe_csv_cell(value) for key, value in row.items()} for row in records)
     return Response(output.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="primestep-{sheet}-tally.csv"', "Cache-Control": "private, no-store"})
-
-

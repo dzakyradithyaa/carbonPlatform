@@ -34,7 +34,7 @@ class ModelInput(Input):
     site_id: str
     name: str = Field(min_length=3, max_length=150)
     version: str = Field(min_length=1, max_length=50)
-    family: Literal["power_dbh_height", "power_dbh", "external"]
+    family: Literal["nyamplung_quadratic", "power_dbh_height", "power_dbh", "external"]
     parameters: dict[str, float] = Field(default_factory=dict)
     species: list[str] = Field(min_length=1, max_length=100)
     applicability: dict[str, float] = Field(default_factory=dict)
@@ -61,6 +61,22 @@ class ModelInput(Input):
 class ReviewInput(Input):
     status: Literal["approved", "changes_requested"]
     reason: str = Field(min_length=3, max_length=2000)
+
+
+class BatchEstimateReviewInput(Input):
+    site_id: str
+    survey_id: str
+    estimate_ids: list[str] = Field(min_length=1, max_length=10000)
+    reason: str = Field(default="Disetujui secara massal.", min_length=3, max_length=2000)
+
+    @field_validator("estimate_ids")
+    @classmethod
+    def unique_estimate_ids(cls, values):
+        if any(not value.strip() for value in values):
+            raise ValueError("Estimate IDs cannot be blank.")
+        if len(values) != len(set(values)):
+            raise ValueError("Duplicate estimate IDs are not allowed.")
+        return values
 
 
 class RunInput(Input):
@@ -277,6 +293,87 @@ def review_estimate(estimate_id: str, payload: ReviewInput, db: Session = Depend
     _audit(db, user, estimate.site_id, "carbon_estimate_reviewed", {"id": estimate.id, "status": estimate.status}, payload.reason, before, estimate.tree_id)
     db.commit()
     return estimate_view(db, estimate)
+
+
+@router.post("/carbon/estimates/review-batch")
+def review_estimates_batch(payload: BatchEstimateReviewInput, db: Session = Depends(get_db), user=Depends(require_reviewer)):
+    """Approve every eligible draft estimate in one survey as one transaction."""
+    ensure_site_access(db, user, payload.site_id)
+    survey_for_site(db, payload.survey_id, payload.site_id)
+
+    records = list(db.scalars(
+        select(CarbonEstimate).where(CarbonEstimate.id.in_(payload.estimate_ids))
+    ))
+    by_id = {estimate.id: estimate for estimate in records}
+    missing_ids = [estimate_id for estimate_id in payload.estimate_ids if estimate_id not in by_id]
+    if missing_ids:
+        raise HTTPException(422, "Some estimates no longer exist. Refresh the results and try again.")
+
+    # Load dependencies in batches so a large approval does not issue one query
+    # per estimate for its observation/model.
+    estimate_rows = [by_id[estimate_id] for estimate_id in payload.estimate_ids]
+    out_of_scope = [
+        estimate for estimate in estimate_rows
+        if estimate.site_id != payload.site_id or estimate.survey_id != payload.survey_id
+    ]
+    if out_of_scope:
+        raise HTTPException(422, "All estimates must belong to the selected site and survey.")
+
+    observation_ids = {estimate.observation_id for estimate in estimate_rows}
+    model_ids = {estimate.model_id for estimate in estimate_rows}
+    observations = {
+        observation.id: observation
+        for observation in db.scalars(select(Observation).where(Observation.id.in_(observation_ids)))
+    } if observation_ids else {}
+    freshness_context = stale_context(db, estimate_rows)
+    models = {
+        model.id: model
+        for model in db.scalars(select(CarbonModel).where(CarbonModel.id.in_(model_ids)))
+    } if model_ids else {}
+
+    approved_ids = []
+    skipped = []
+    for estimate in estimate_rows:
+        reason = None
+        if estimate.status not in {"draft", "submitted"}:
+            reason = f"Status '{estimate.status}' tidak termasuk hasil draf yang dapat disetujui massal."
+        elif estimate.carbon_kg is None or not math.isfinite(estimate.carbon_kg):
+            reason = "Nilai karbon tidak tersedia atau tidak valid."
+        else:
+            stale = stale_reasons(db, estimate, freshness_context)
+            if stale:
+                reason = "Input berubah; jalankan ulang perhitungan. " + " ".join(stale)
+            else:
+                observation = observations.get(estimate.observation_id)
+                model = models.get(estimate.model_id)
+                if observation is None or observation.status != "approved":
+                    reason = "Pengamatan sumber belum disetujui atau tidak tersedia."
+                elif model is None or model.status != "approved":
+                    reason = "Model perhitungan belum disetujui atau tidak tersedia."
+
+        if reason:
+            skipped.append({"estimate_id": estimate.id, "tree_id": estimate.tree_id, "reason": reason})
+            continue
+
+        before = {"status": estimate.status}
+        estimate.status = "approved"
+        estimate.reviewed_by = user.id
+        estimate.reviewed_at = now()
+        estimate.review_reason = payload.reason
+        _audit(
+            db, user, estimate.site_id, "carbon_estimate_reviewed",
+            {"id": estimate.id, "status": estimate.status, "batch": True},
+            payload.reason, before, estimate.tree_id,
+        )
+        approved_ids.append(estimate.id)
+
+    db.commit()
+    return {
+        "approved_count": len(approved_ids),
+        "approved_ids": approved_ids,
+        "skipped_count": len(skipped),
+        "skipped": skipped,
+    }
 
 
 @router.post("/carbon/estimates/import", status_code=201)

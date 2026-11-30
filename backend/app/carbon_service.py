@@ -115,22 +115,66 @@ def estimate_view(db, estimate, context=None):
 
 def model_view(model):
     result = columns(model)
-    requirements = ["approved current observation", "species within applicability"]
-    if model.family in {"power_dbh", "power_dbh_height"}:
+    # Requirements must describe the selected equation, not generic metadata
+    # collected by the inventory workflow. The Nyamplung equation is a direct
+    # DBH -> carbon equation; species label, condition, height and coordinates
+    # are not calculation inputs once this model has been explicitly selected.
+    requirements = ["approved current observation"]
+    if model.family != "nyamplung_quadratic":
+        requirements.append("species within applicability")
+    if model.family in {"nyamplung_quadratic", "power_dbh", "power_dbh_height"}:
         requirements.append("dbh_cm > 0")
     if model.family == "power_dbh_height":
         requirements.append("height_m > 0")
+    if model.family == "nyamplung_quadratic":
+        requirements.append("DBH derived from circumference using K / 3.14 when circumference is the source measurement")
     if model.family == "external":
         requirements.append("import outputs with explicit source and input provenance")
     result["requirements"] = requirements
-    result["formula"] = ("biomass_kg = coefficient × dbh_cm^dbh_exponent × height_m^height_exponent × wood_density_g_cm3^wood_density_exponent; carbon_kg = biomass_kg × carbon_fraction" if model.family != "external" else "Externally calculated; method and units are recorded in the source reference.")
-    result["validation_notice"] = ("Synthetic demonstration equation; not a validated nyamplung model." if model.is_demo else "Researcher approval records method acceptance; independent field validation is an external research requirement.")
+    if model.family == "nyamplung_quadratic":
+        p = model.parameters
+        result["formula"] = (
+            f"D = K / {p.get('circumference_divisor', 3.14)}; "
+            f"C = {p.get('quadratic_a')} × D² {p.get('quadratic_b'):+} × D {p.get('quadratic_c'):+}"
+        )
+        result["validation_notice"] = (
+            "Nyamplung quadratic method configured from the supplied thesis reference. "
+            "Software implementation agreement does not establish independent biological validation."
+        )
+    elif model.family == "external":
+        result["formula"] = "Externally calculated; method and units are recorded in the source reference."
+        result["validation_notice"] = "Imported outputs require an explicit scientific source and provenance."
+    else:
+        result["formula"] = "biomass_kg = coefficient × dbh_cm^dbh_exponent × height_m^height_exponent × wood_density_g_cm3^wood_density_exponent; carbon_kg = biomass_kg × carbon_fraction"
+        result["validation_notice"] = ("Synthetic demonstration equation; not a validated Nyamplung model." if model.is_demo else "Researcher approval records method acceptance; independent field validation is an external research requirement.")
     return result
 
 
 def validate_model_values(payload):
     family, params = payload.family, payload.parameters
     if family == "external":
+        return
+    if family == "nyamplung_quadratic":
+        required = {"quadratic_a", "quadratic_b", "quadratic_c", "circumference_divisor"}
+        missing = required - params.keys()
+        if missing:
+            raise HTTPException(422, f"Missing Nyamplung parameters: {', '.join(sorted(missing))}.")
+        allowed = required | {"relative_sd"}
+        unknown = params.keys() - allowed
+        if unknown:
+            raise HTTPException(422, f"Unsupported Nyamplung parameters: {', '.join(sorted(unknown))}.")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in params.values()):
+            raise HTTPException(422, "All Nyamplung equation parameters must be finite numbers.")
+        if params["quadratic_a"] <= 0 or params["circumference_divisor"] <= 0:
+            raise HTTPException(422, "quadratic_a and circumference_divisor must be positive.")
+        if params.get("relative_sd", 0) < 0:
+            raise HTTPException(422, "relative_sd cannot be negative.")
+        # This equation has no height term. Only diameter bounds, when
+        # explicitly configured for the model, can constrain its input.
+        for low, high in (("min_dbh_cm", "max_dbh_cm"),):
+            bounds = payload.applicability
+            if low in bounds and high in bounds and bounds[low] > bounds[high]:
+                raise HTTPException(422, f"{low} cannot exceed {high}.")
         return
     required = {"coefficient", "dbh_exponent", "carbon_fraction"}
     if family == "power_dbh_height":
@@ -163,48 +207,107 @@ def tree_input(tree, obs, survey):
         "tree": {"id": tree.id, "tag": tree.tag, "species": tree.species, "revision": tree.revision,
                  "latitude": tree.latitude, "longitude": tree.longitude, "plot": tree.plot},
         "observation": {"id": obs.id, "revision": obs.revision, "observed_at": obs.observed_at,
-                        "dbh_cm": obs.dbh_cm, "branches": getattr(obs, "branches", []) or [],
-                        "height_m": obs.height_m, "condition": obs.condition,
+                        "dbh_cm": obs.dbh_cm, "height_m": obs.height_m, "condition": obs.condition,
                         "measurement_method": getattr(obs, "measurement_method", None)},
         "survey": {"id": survey.id, "acquired_at": survey.acquired_at},
     }
 
 
 def calculate(tree, observation, model):
-    reasons = []
+    """Calculate carbon using only the inputs required by the selected family.
+
+    The thesis-based Nyamplung equation uses DBH only. Condition, height,
+    species text, and georeferencing are inventory/context attributes; they do
+    not gate this equation. Other generic biomass equations retain their own
+    species, living-condition, and height requirements.
+    """
     if observation is None:
         return None, ["No observation exists for this tree and survey."]
+
+    reasons = []
     if observation.status != "approved":
         reasons.append("The latest observation requires researcher approval.")
-    if observation.condition not in {"alive", "healthy", "damaged"}:
-        reasons.append(f"Condition '{observation.condition}' is outside the living-biomass method; absence is not zero carbon.")
-    if model.species and tree.species.casefold().strip() not in {s.casefold().strip() for s in model.species}:
-        reasons.append(f"Species '{tree.species}' is outside this model's applicability.")
-    for field in ("dbh_cm", "height_m"):
-        required = field == "dbh_cm" or model.family == "power_dbh_height"
-        value = getattr(observation, field)
-        if required and (value is None or not math.isfinite(value) or value <= 0):
-            reasons.append(f"A positive measured {field} is required.")
-        for prefix, compare in (("min", lambda v, b: v < b), ("max", lambda v, b: v > b)):
-            bound = model.applicability.get(f"{prefix}_{field}")
-            if value is not None and bound is not None and compare(value, bound):
-                reasons.append(f"{field}={value} is outside model {prefix} {bound}.")
-    if model.family == "external":
-        reasons.append("This model is import-only. Import outputs from the referenced scientific pipeline.")
+
+    family = model.family
+    p = model.parameters
+    diameter = observation.dbh_cm
+
+    if family == "nyamplung_quadratic":
+        # Hasnah et al. / thesis equation:
+        # C = a * DBH^2 + b * DBH + c. Height is not part of this equation.
+        if diameter is None or not math.isfinite(diameter) or diameter <= 0:
+            reasons.append("A positive measured dbh_cm (in cm) is required.")
+        elif (model.applicability.get("min_dbh_cm") is not None
+              and diameter < model.applicability["min_dbh_cm"]):
+            reasons.append(
+                f"dbh_cm={diameter} is below model minimum {model.applicability['min_dbh_cm']}."
+            )
+        elif (model.applicability.get("max_dbh_cm") is not None
+              and diameter > model.applicability["max_dbh_cm"]):
+            reasons.append(
+                f"dbh_cm={diameter} is above model maximum {model.applicability['max_dbh_cm']}."
+            )
+    else:
+        # Generic biomass methods can depend on these inventory attributes.
+        condition = getattr(observation, "condition", None)
+        if condition not in {"alive", "healthy", "damaged"}:
+            reasons.append(
+                f"Condition '{condition or 'unknown'}' is outside the living-biomass method; absence is not zero carbon."
+            )
+
+        allowed_species = {
+            str(value).casefold().strip()
+            for value in (model.species or [])
+            if value is not None and str(value).strip()
+        }
+        observed_species = str(getattr(tree, "species", None) or "").casefold().strip()
+        if allowed_species and observed_species not in allowed_species:
+            label = getattr(tree, "species", None) or "unknown"
+            reasons.append(f"Species '{label}' is outside this model's applicability.")
+
+        required_fields = ["dbh_cm"]
+        if family == "power_dbh_height":
+            required_fields.append("height_m")
+
+        for field in required_fields:
+            value = getattr(observation, field, None)
+            if value is None or not math.isfinite(value) or value <= 0:
+                reasons.append(f"A positive measured {field} is required.")
+                continue
+            for prefix, compare in (("min", lambda v, b: v < b), ("max", lambda v, b: v > b)):
+                bound = model.applicability.get(f"{prefix}_{field}")
+                if bound is not None and compare(value, bound):
+                    reasons.append(f"{field}={value} is outside model {prefix} {bound}.")
+
+        if family == "external":
+            reasons.append("This model is import-only. Import outputs from the referenced scientific pipeline.")
+
     if reasons:
         return None, reasons
-    p = model.parameters
+
     try:
-        biomass = p["coefficient"] * observation.dbh_cm ** p["dbh_exponent"]
-        if model.family == "power_dbh_height":
-            biomass *= observation.height_m ** p["height_exponent"]
-        biomass *= p.get("wood_density_g_cm3", 1.0) ** p.get("wood_density_exponent", 0.0)
-        carbon = biomass * p["carbon_fraction"]
+        if family == "nyamplung_quadratic":
+            carbon = (
+                p["quadratic_a"] * diameter ** 2
+                + p["quadratic_b"] * diameter
+                + p["quadratic_c"]
+            )
+            # This equation directly returns carbon; no biomass or carbon
+            # fraction conversion is applied.
+            biomass = None
+        else:
+            biomass = p["coefficient"] * diameter ** p["dbh_exponent"]
+            if family == "power_dbh_height":
+                biomass *= observation.height_m ** p["height_exponent"]
+            biomass *= p.get("wood_density_g_cm3", 1.0) ** p.get("wood_density_exponent", 0.0)
+            carbon = biomass * p["carbon_fraction"]
+
         sigma = carbon * p["relative_sd"] if p.get("relative_sd") is not None else None
-        if not all(math.isfinite(v) and v >= 0 for v in (biomass, carbon)):
+        if not math.isfinite(carbon) or carbon < 0 or (biomass is not None and (not math.isfinite(biomass) or biomass < 0)):
             raise ValueError("Non-finite result")
-    except (OverflowError, ValueError, ZeroDivisionError):
+    except (OverflowError, ValueError, ZeroDivisionError, KeyError, TypeError):
         return None, ["The model produced a non-finite result. Review coefficients and input units."]
+
     return {"biomass_kg": biomass, "carbon_kg": carbon, "stddev_kg": sigma}, []
 
 
@@ -213,8 +316,13 @@ def make_estimate(db, tree, observation, survey, model, actor_id, run_id=None, v
     if values is None:
         raise HTTPException(422, "Cannot create an estimate without valid measured inputs.")
     provenance = tree_input(tree, observation, survey)
-    provenance.update({"model": model_view(model), "source": source or {"type": "registered_equation", "method": "power_equation_v1"},
-                       "input_units": {"dbh_cm": "cm", "height_m": "m", "wood_density_g_cm3": "g/cm3"}})
+    input_units = {"dbh_cm": "cm"}
+    if model.family == "nyamplung_quadratic":
+        input_units["circumference_divisor"] = model.parameters.get("circumference_divisor", 3.14)
+    else:
+        input_units.update({"height_m": "m", "wood_density_g_cm3": "g/cm3"})
+    provenance.update({"model": model_view(model), "source": source or {"type": "registered_equation", "method": "nyamplung_quadratic_v1" if model.family == "nyamplung_quadratic" else "power_equation_v1"},
+                       "input_units": input_units})
     sigma = values.get("stddev_kg")
     uncertainty = {"status": "not_assessed" if sigma is None else "provided_standard_deviation",
                    "stddev_kg": sigma, "method": "relative_model_sd" if source is None and sigma is not None else (source or {}).get("uncertainty_method"),

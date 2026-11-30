@@ -124,16 +124,10 @@ class TreePatch(Input):
     _geometry = field_validator("crown_geojson")(validate_geometry)
 
 
-class BranchInput(Input):
-    label: str = Field(default="", max_length=120)
-    diameter_cm: float = Field(gt=0, le=1000)
-
-
 class ObservationInput(Input):
     survey_id: str
     observed_at: date | datetime
     dbh_cm: float | None = Field(default=None, gt=0, le=1000)
-    branches: list[BranchInput] = Field(default_factory=list, max_length=100)
     height_m: float | None = Field(default=None, gt=0, le=150)
     condition: Condition = "unknown"
     notes: str = Field(default="", max_length=20000)
@@ -146,7 +140,6 @@ class ObservationCorrection(Input):
     reason: str = Field(min_length=3, max_length=2000)
     observed_at: date | datetime | None = None
     dbh_cm: float | None = Field(default=None, gt=0, le=1000)
-    branches: list[BranchInput] | None = Field(default=None, max_length=100)
     height_m: float | None = Field(default=None, gt=0, le=150)
     condition: Condition | None = None
     notes: str | None = Field(default=None, max_length=20000)
@@ -158,6 +151,21 @@ class ReviewInput(Input):
     status: Literal["submitted", "approved", "changes_requested"]
     reason: str = Field(default="", max_length=2000)
     revision: int | None = Field(default=None, ge=1)
+
+
+class BatchReviewInput(Input):
+    site_id: str
+    survey_id: str
+    observation_ids: list[str] = Field(min_length=1, max_length=10000)
+    plot_code: str | None = Field(default=None, min_length=1, max_length=80)
+    reason: str = Field(default="Disetujui melalui validasi kelompok plot.", min_length=3, max_length=2000)
+
+    @field_validator("observation_ids")
+    @classmethod
+    def unique_observations(cls, values):
+        if len(values) != len(set(values)):
+            raise ValueError("observation_ids must not contain duplicates")
+        return values
 
 
 class LayerInput(Input):

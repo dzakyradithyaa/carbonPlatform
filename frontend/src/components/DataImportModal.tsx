@@ -25,11 +25,6 @@ const EXPLICIT_TAG_KEYS = new Set([
   "id_pohon",
   "tree_id",
   "tree_tag",
-  "tree_no",
-  "tree_number",
-  "no_individu",
-  "nomor_individu",
-  "id_individu",
 ]);
 
 const HEADER_ALIASES: Record<string, string> = {
@@ -39,33 +34,11 @@ const HEADER_ALIASES: Record<string, string> = {
   nomor_pohon: "tag",
   kode_pohon: "tag",
   id_pohon: "tag",
-  no: "__row_no__",
-  nomor: "__row_no__",
-  row: "__row_no__",
-  row_no: "__row_no__",
+  no: "tag",
+  nomor: "tag",
   tree: "tag",
   tree_id: "tag",
   tree_tag: "tag",
-  tree_no: "tag",
-  tree_number: "tag",
-  no_individu: "tag",
-  nomor_individu: "tag",
-  id_individu: "tag",
-  // Identitas batang/cabang; tag yang sama dalam plot yang sama digabung menjadi satu pohon.
-  batang: "stem_no",
-  no_batang: "stem_no",
-  nomor_batang: "stem_no",
-  kode_batang: "stem_no",
-  batang_ke: "stem_no",
-  stem: "stem_no",
-  stem_no: "stem_no",
-  stem_number: "stem_no",
-  stem_id: "stem_no",
-  branch_no: "stem_no",
-  branch_number: "stem_no",
-  branch_id: "stem_no",
-  no_cabang: "stem_no",
-  nomor_cabang: "stem_no",
 
   // Diameter & Keliling (otomatis dikonversi ke dbh_cm)
   dbh_cm: "dbh_cm",
@@ -98,51 +71,16 @@ const HEADER_ALIASES: Record<string, string> = {
 
   // Spesies & Plot
   species: "species",
-  species_name: "species",
   spesies: "species",
-  nama_spesies: "species",
   jenis: "species",
   jenis_pohon: "species",
   nama_jenis: "species",
   nama_ilmiah: "species",
   nama_lokal: "species",
   plot: "plot",
-  plot_code: "plot",
-  kode_plot: "plot",
-  nomor_plot: "plot",
-  plot_number: "plot",
-  no_plot: "plot",
   petak: "plot",
   blok: "plot",
-  plot_id: "plot",
-  // Posisi lokal pohon dalam plot (meter), tidak sama dengan X/Y GPS.
-  x_m: "x_m",
-  posisi_x_m: "x_m",
-  offset_x_m: "x_m",
-  jarak_x_m: "x_m",
-  y_m: "y_m",
-  posisi_y_m: "y_m",
-  offset_y_m: "y_m",
-  jarak_y_m: "y_m",
-  // Titik origin plot, dapat berupa WGS84 atau X/Y dengan CRS terpisah.
-  plot_longitude: "plot_longitude",
-  plot_lon: "plot_longitude",
-  bujur_plot: "plot_longitude",
-  plot_latitude: "plot_latitude",
-  plot_lat: "plot_latitude",
-  lintang_plot: "plot_latitude",
-  plot_coordinate_x: "plot_coordinate_x",
-  plot_x: "plot_coordinate_x",
-  easting_plot: "plot_coordinate_x",
-  plot_coordinate_y: "plot_coordinate_y",
-  plot_y: "plot_coordinate_y",
-  northing_plot: "plot_coordinate_y",
-  plot_coordinate_crs: "plot_coordinate_crs",
-  plot_crs: "plot_coordinate_crs",
-  crs_plot: "plot_coordinate_crs",
-  plot_bearing_deg: "plot_bearing_deg",
-  bearing_deg: "plot_bearing_deg",
-  azimuth_plot: "plot_bearing_deg",
+  kode_plot: "plot",
 
   // Kondisi
   condition: "condition",
@@ -206,13 +144,6 @@ const NUMERIC_COLUMNS = new Set([
   "__height_cm__",
   "latitude",
   "longitude",
-  "x_m",
-  "y_m",
-  "plot_longitude",
-  "plot_latitude",
-  "plot_coordinate_x",
-  "plot_coordinate_y",
-  "plot_bearing_deg",
 ]);
 
 function utmToWgs84(
@@ -708,9 +639,9 @@ async function normalizeSpreadsheetFile(
     const mapped = mappedHeaders[idx];
     if (!rawKey || !mapped) return;
     if (mapped === "__keliling_cm__") {
-      notes.push(`${rawKey} → dbh_cm (÷ π)`);
+      notes.push(`${rawKey} → DBH = K / 3,14 (cm)`);
     } else if (mapped === "__keliling_m__") {
-      notes.push(`${rawKey} → dbh_cm (× 100 ÷ π)`);
+      notes.push(`${rawKey} → DBH = (K × 100) / 3,14 (cm)`);
     } else if (mapped === "__height_cm__") {
       notes.push(`${rawKey} → height_m (÷ 100)`);
     } else if (rawKey !== mapped) {
@@ -726,9 +657,7 @@ async function normalizeSpreadsheetFile(
 
   const outputHeaders: string[] = [];
   for (const h of mappedHeaders) {
-    // Nomor urut dari kolom NO hanya metadata sumber; jangan kirim sebagai
-    // kolom inventaris internal (__row_no__ -> row_no) ke backend.
-    if (!h || h === "__row_no__") continue;
+    if (!h) continue;
     if (h === "__keliling_cm__" || h === "__keliling_m__") {
       if (!hasDbh && !outputHeaders.includes("dbh_cm")) {
         outputHeaders.push("dbh_cm");
@@ -741,9 +670,6 @@ async function normalizeSpreadsheetFile(
       outputHeaders.push(h);
     }
   }
-  // Every preview row receives a stable tag below. Include it in the converted
-  // CSV even when the researcher's original sheet only had a row-number column.
-  if (!outputHeaders.includes("tag")) outputHeaders.push("tag");
 
   // Tentukan Zona UTM otomatis dari lokasi situs (default Zona 49S / Yogyakarta)
   const refLon = Number.isFinite(site.longitude) ? site.longitude : 110.5;
@@ -758,8 +684,7 @@ async function normalizeSpreadsheetFile(
     const record: Record<string, string> = {};
 
     mappedHeaders.forEach((col, idx) => {
-      // __row_no__ tidak disimpan ke tabel hasil konversi maupun CSV upload.
-      if (!col || col === "__row_no__") return;
+      if (!col) return;
       let val = (cells[idx] ?? "").trim();
       if (NUMERIC_COLUMNS.has(col)) {
         const num = parseLocalizedNumber(val);
@@ -798,11 +723,10 @@ async function normalizeSpreadsheetFile(
 
       if (existingDbh === null) {
         if (kelilingCm !== null && kelilingCm > 0) {
-          record["dbh_cm"] = String(Number((kelilingCm / Math.PI).toFixed(2)));
+          // Konstanta DBH mengikuti skripsi Nyamplung: D = K / 3,14.
+          record["dbh_cm"] = String(kelilingCm / 3.14);
         } else if (kelilingM !== null && kelilingM > 0) {
-          record["dbh_cm"] = String(
-            Number(((kelilingM * 100) / Math.PI).toFixed(2))
-          );
+          record["dbh_cm"] = String((kelilingM * 100) / 3.14);
         }
       }
       delete record["__keliling_cm__"];
@@ -821,39 +745,46 @@ async function normalizeSpreadsheetFile(
     records.push(record);
   }
 
-  // Nomor baris (No/nomor) bukan identitas pohon. Tag yang berulang dalam
-  // plot yang sama dipertahankan untuk merepresentasikan beberapa batang dari
-  // pohon yang sama. Hanya tag yang muncul pada plot berbeda yang diberi prefix plot.
-  const plotByTag = new Map<string, Set<string>>();
-  records.forEach((rec) => {
-    const tag = (rec["tag"] || "").trim().toLowerCase();
-    const plot = (rec["plot"] || "").trim();
-    if (!tag || !plot) return;
-    const set = plotByTag.get(tag) || new Set<string>();
-    set.add(plot.toLowerCase());
-    plotByTag.set(tag, set);
-  });
+  // Penanganan otomatis tag duplikat (misalnya P1 berulang di tiap plot/transek)
+  const rawTagFrequency = new Map<string, number>();
+  for (const rec of records) {
+    const key = (rec["tag"] || "").trim().toLowerCase();
+    if (key) rawTagFrequency.set(key, (rawTagFrequency.get(key) || 0) + 1);
+  }
+
+  const usedTags = new Set<string>();
+  let deduplicatedCount = 0;
 
   records.forEach((rec, idx) => {
-    let tag = (rec["tag"] || "").trim();
-    const plot = (rec["plot"] || "").trim();
-    if (!tag)
-      tag = plot
-        ? `${plot}-P${String(idx + 1).padStart(3, "0")}`
-        : `P-${String(idx + 1).padStart(3, "0")}`;
-    const plotCount = plotByTag.get(tag.toLowerCase())?.size || 0;
-    if (plotCount > 1 && plot) {
-      const safePlot = plot.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 30);
-      tag = `${safePlot}-${tag}`.slice(0, 80);
+    let baseTag = (rec["tag"] || "").trim() || `P${idx + 1}`;
+    const plotVal = (rec["plot"] || "").trim();
+    const isDuplicateBase =
+      (rawTagFrequency.get(baseTag.toLowerCase()) || 0) > 1;
+
+    if (isDuplicateBase && plotVal) {
+      const prefixed = `${plotVal}-${baseTag}`;
+      if (!usedTags.has(prefixed.toLowerCase())) {
+        baseTag = prefixed;
+        deduplicatedCount++;
+      }
     }
-    rec["tag"] = tag;
+
+    let finalTag = baseTag;
+    let suffix = 2;
+    while (usedTags.has(finalTag.toLowerCase())) {
+      finalTag = `${baseTag}-${suffix}`;
+      suffix++;
+    }
+    if (finalTag !== (rec["tag"] || "").trim()) {
+      deduplicatedCount++;
+    }
+    usedTags.add(finalTag.toLowerCase());
+    rec["tag"] = finalTag;
   });
 
-  const stemCount = records.filter((rec) =>
-    Boolean((rec["stem_no"] || "").trim())
-  ).length;
-  if (stemCount)
-    notes.push("kolom nomor batang dipertahankan untuk identifikasi batang");
+  if (deduplicatedCount > 0) {
+    notes.push("penomoran otomatis tag berulang (mis. P1 → P1-2)");
+  }
 
   if (convertedUtm) {
     const epsg = `${refLat < 0 ? "327" : "326"}${String(utmZone).padStart(
@@ -1169,25 +1100,10 @@ function SpeciesEditor({
     new Set(draft.map((s) => s.trim()).filter(Boolean))
   ).slice(0, 30);
 
-  const treeGroupByRow = table.records.map(
-    (record) =>
-      `${(record.plot || "").trim().toLowerCase()}::${(record.tag || "")
-        .trim()
-        .toLowerCase()}`
-  );
   const setMany = (indices: number[]) => {
-    const groups = new Set(indices.map((i) => treeGroupByRow[i]));
     const next = draft.slice();
-    treeGroupByRow.forEach((group, i) => {
-      if (groups.has(group)) next[i] = value;
-    });
-    onDraft(next);
-  };
-  const setOneTreeSpecies = (rowIndex: number, species: string) => {
-    const group = treeGroupByRow[rowIndex];
-    const next = draft.slice();
-    treeGroupByRow.forEach((candidate, i) => {
-      if (candidate === group) next[i] = species;
+    indices.forEach((i) => {
+      next[i] = value;
     });
     onDraft(next);
   };
@@ -1522,7 +1438,7 @@ export default function DataImportModal({
   const [uploadState, setUploadState] =
     useState<UploadProgressState>(INITIAL_UPLOAD_STATE);
 
-  // State inventaris Excel / CSV
+  // State Excel / CSV Pohon & Karbon
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [conversionNotes, setConversionNotes] = useState<string[]>([]);
   const [preview, setPreview] = useState<any | null>(null);
@@ -1577,16 +1493,11 @@ export default function DataImportModal({
     window.setTimeout(() => onSaved(message), 900);
   }
 
-  function runPreview(
-    file: File,
-    label: string,
-    sourceFilename = csvFile?.name || file.name
-  ) {
+  function runPreview(file: File, label: string) {
     const fd = new FormData();
     fd.append("site_id", site.id);
     fd.append("survey_id", survey.id);
     fd.append("file", file);
-    fd.append("source_filename", sourceFilename);
 
     return uploadWithProgress<any>({
       url: "/imports/preview",
@@ -1623,8 +1534,7 @@ export default function DataImportModal({
 
       const res = await runPreview(
         normalizedFile,
-        "Membaca file dan menyiapkan pratinjau…",
-        selected.name
+        "Memvalidasi koordinat & kolom data…"
       );
       setPreview(res);
     } catch (e: any) {
@@ -1651,8 +1561,7 @@ export default function DataImportModal({
     try {
       const res = await runPreview(
         recordsToCsvFile(headers, nextRecords, csvTable.fileName),
-        "Memperbarui pratinjau dengan spesies baru…",
-        csvFile?.name || csvTable.fileName
+        "Memperbarui pratinjau dengan spesies baru…"
       );
       setPreview(res);
       setCsvTable({ ...csvTable, headers, records: nextRecords });
@@ -1674,7 +1583,7 @@ export default function DataImportModal({
       loadedBytes: 0,
       totalBytes: 0,
       speedBps: 0,
-      label: "Menyimpan inventaris pohon dan relasi plot…",
+      label: "Menghitung karbon per pohon & menyimpan ke peta…",
     });
     try {
       const res = await post<any>(`/imports/${preview.id}/commit`, {});
@@ -1768,20 +1677,18 @@ export default function DataImportModal({
 
   const stepLabels =
     tab === "csv"
-      ? ["Unggah & konversi", "Periksa & simpan"]
+      ? ["Mengunggah", "Menghitung karbon", "Selesai"]
       : ["Mengunggah", "Memproses", "Selesai"];
 
   const stepStates: StepState[] | null = importDone
-    ? tab === "csv"
-      ? ["done", "done"]
-      : ["done", "done", "done"]
+    ? ["done", "done", "done"]
     : tab === "csv"
     ? csvCommitBusy
-      ? ["done", "active"]
+      ? ["done", "active", "pending"]
       : isUploading
-      ? ["active", "pending"]
+      ? ["active", "pending", "pending"]
       : preview
-      ? ["done", "active"]
+      ? ["done", "pending", "pending"]
       : null
     : isUploading
     ? uploadState.phase === "processing"
@@ -1790,7 +1697,7 @@ export default function DataImportModal({
     : null;
 
   const tabItems: [ImportTab, string][] = [
-    ["csv", "Inventaris Excel / CSV"],
+    ["csv", "Excel / CSV Pohon"],
     ["multispectral", "GeoTIFF (.tiff)"],
     ["lidar", "LiDAR 3D"],
   ];
@@ -1923,7 +1830,7 @@ export default function DataImportModal({
                     ? `${csvFile.name} (${formatBytes(csvFile.size)})`
                     : "Pilih atau seret berkas Excel (.xlsx), CSV, atau GeoJSON"
                 }
-                hint="Konversi Excel → CSV, normalisasi koordinat dan ukuran batang, lalu sinkronkan pohon dengan plot"
+                hint="Otomatis konversi Excel, UTM → Lat/Lon, keliling → DBH & tag duplikat"
                 filled={Boolean(csvFile)}
                 dragging={dragActive}
                 disabled={isBusy}
@@ -1987,24 +1894,13 @@ export default function DataImportModal({
                     <span
                       style={{ fontSize: 13.5, fontWeight: 600, color: P.text }}
                     >
-                      {preview.valid_rows ?? previewRows.length} pohon valid
+                      {preview.valid_rows ?? previewRows.length} baris valid
                     </span>
                     {previewErrors.length > 0 ? (
                       <Pill tone="red">{previewErrors.length} galat</Pill>
                     ) : (
                       <Pill tone="green">Tidak ada galat</Pill>
                     )}
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        color: P.text2,
-                        marginLeft: "auto",
-                      }}
-                    >
-                      {preview.source_rows ?? preview.valid_rows} baris sumber ·{" "}
-                      {preview.plots_count ?? 0} plot ·{" "}
-                      {preview.stems_count ?? preview.valid_rows} batang
-                    </span>
                   </div>
 
                   {previewErrors.length > 0 && (
@@ -2027,30 +1923,6 @@ export default function DataImportModal({
                     </div>
                   )}
 
-                  {previewRows[0]?.import_note && (
-                    <p
-                      style={{
-                        margin: "8px 0",
-                        fontSize: 11.5,
-                        lineHeight: 1.5,
-                        color: P.text2,
-                      }}
-                    >
-                      {previewRows[0].import_note}
-                    </p>
-                  )}
-                  <p
-                    style={{
-                      margin: "8px 0",
-                      fontSize: 11.5,
-                      lineHeight: 1.5,
-                      color: P.text2,
-                    }}
-                  >
-                    Data yang disimpan di tahap ini adalah inventaris, batang,
-                    spesies, koordinat, dan relasi plot. Perhitungan karbon
-                    dilakukan terpisah pada halaman Analisis Karbon.
-                  </p>
                   {previewRows.length > 0 && (
                     <div style={{ overflowX: "auto" }}>
                       <table
@@ -2058,11 +1930,10 @@ export default function DataImportModal({
                       >
                         <thead>
                           <tr>
-                            <th style={th}>Plot</th>
-                            <th style={th}>Tag pohon</th>
+                            <th style={th}>Tag</th>
                             <th style={th}>Spesies</th>
-                            <th style={th}>Batang</th>
-                            <th style={th}>DBH ekuivalen</th>
+                            <th style={th}>DBH</th>
+                            <th style={th}>Karbon</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -2073,20 +1944,18 @@ export default function DataImportModal({
                               const obs = r.observation || {};
                               return (
                                 <tr key={idx}>
-                                  <td style={td}>{r.plot?.code || "—"}</td>
                                   <td style={{ ...td, fontWeight: 600 }}>
                                     {tree.tag}
                                   </td>
                                   <td style={td}>
                                     {tree.species || "Belum ada"}
                                   </td>
-                                  <td style={td}>{r.stems_count ?? 1}</td>
                                   <td style={td}>
-                                    {obs.dbh_cm != null
-                                      ? `${Number(obs.dbh_cm).toLocaleString(
-                                          "id-ID",
-                                          { maximumFractionDigits: 2 }
-                                        )} cm`
+                                    {obs.dbh_cm ?? "Belum ada"}
+                                  </td>
+                                  <td style={td}>
+                                    {r.carbon_kg != null
+                                      ? `${r.carbon_kg} kg`
                                       : "Belum ada"}
                                   </td>
                                 </tr>

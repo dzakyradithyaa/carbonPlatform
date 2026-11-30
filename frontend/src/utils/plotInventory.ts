@@ -10,17 +10,40 @@ export type PlotInventoryItem = {
   bearing_deg?: number;
   source: "fieldwork" | "tree_inventory";
   summary: {
+    /** Jumlah pohon biologis unik; akhiran (1), (2), dst. dianggap nomor batang. */
     trees: number;
+    /** Jumlah record batang/cabang yang diimpor. */
     stems: number;
     [key: string]: any;
   };
   [key: string]: any;
 };
 
+export type LogicalTreeGroup = {
+  key: string;
+  /** Tag pohon tanpa akhiran nomor batang, mis. "25-P2 (1)" -> "25-P2". */
+  tag: string;
+  trees: Tree[];
+  stems: number;
+};
+
 export function normalizePlotCode(value: unknown): string {
   return String(value ?? "")
     .trim()
     .toLocaleLowerCase("id-ID");
+}
+
+/**
+ * Akhiran angka dalam tanda kurung pada tag CSV adalah nomor batang,
+ * bukan identitas pohon baru: P2 (1), P2 (2), P2 (3) -> P2.
+ */
+export function displayTreeIdentity(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  return raw.replace(/\s*\(\s*\d+\s*\)\s*$/, "").trim() || raw;
+}
+
+export function normalizeTreeIdentity(value: unknown): string {
+  return normalizePlotCode(displayTreeIdentity(value));
 }
 
 function validCoordinate(value: unknown): value is number {
@@ -51,16 +74,38 @@ function meanCoordinate(
   ];
 }
 
-function treeStemCount(tree: Tree): number {
+export function treeStemCount(tree: Tree): number {
   const branches =
     tree.observation?.branches?.length || tree.branches?.length || 0;
   return Math.max(1, branches);
 }
 
+/** Menggabungkan record batang menjadi satu pohon berdasarkan tag dasar. */
+export function groupTreesByIdentity(trees: Tree[]): LogicalTreeGroup[] {
+  const groups = new Map<string, Tree[]>();
+  for (const tree of trees) {
+    const baseTag = displayTreeIdentity(tree.tag) || String(tree.id);
+    const key = normalizeTreeIdentity(baseTag) || `tree:${tree.id}`;
+    const group = groups.get(key) || [];
+    group.push(tree);
+    groups.set(key, group);
+  }
+
+  return [...groups.entries()]
+    .map(([key, records]) => ({
+      key,
+      tag:
+        displayTreeIdentity(records[0]?.tag) ||
+        String(records[0]?.tag || "Pohon"),
+      trees: records,
+      stems: records.reduce((sum, tree) => sum + treeStemCount(tree), 0),
+    }))
+    .sort((a, b) => a.tag.localeCompare(b.tag, "id", { numeric: true }));
+}
+
 /**
  * Menggabungkan plot protokol (jika ada) dengan kelompok PLOT dari CSV.
- * CSV umum sering hanya membuat record pohon, bukan record SamplePlot; karena itu
- * kelompok pohon menjadi sumber fallback agar peta dan panel tetap sinkron.
+ * Record batang dengan tag Pn (1), Pn (2), dst. dihitung sebagai satu pohon.
  */
 export function buildPlotInventory(
   fieldworkPlots: any[] = [],
@@ -84,6 +129,7 @@ export function buildPlotInventory(
     if (!key) continue;
     included.add(key);
     const group = treesByCode.get(key) || [];
+    const logicalTrees = groupTreesByIdentity(group);
     const hasRawCoordinate =
       validCoordinate(raw?.longitude) && validCoordinate(raw?.latitude);
     const fallbackCenter = meanCoordinate(getTreeCoordinates(group));
@@ -102,11 +148,11 @@ export function buildPlotInventory(
       source: hasRawCoordinate ? "fieldwork" : "tree_inventory",
       summary: {
         ...(raw?.summary || {}),
-        trees: Number(raw?.summary?.trees ?? group.length),
-        stems: Number(
-          raw?.summary?.stems ??
-            group.reduce((sum, tree) => sum + treeStemCount(tree), 0)
-        ),
+        // Saat record pohon tersedia, hitung ulang dari identitas Pn yang unik.
+        trees: logicalTrees.length || Number(raw?.summary?.trees ?? 0),
+        stems: group.length
+          ? group.reduce((sum, tree) => sum + treeStemCount(tree), 0)
+          : Number(raw?.summary?.stems ?? 0),
       },
       has_coordinates: hasCoordinate,
     });
@@ -116,6 +162,7 @@ export function buildPlotInventory(
     if (included.has(key)) continue;
     const code = String(group[0]?.plot ?? "").trim();
     const center = meanCoordinate(getTreeCoordinates(group));
+    const logicalTrees = groupTreesByIdentity(group);
     output.push({
       id: `inventory:${key}`,
       code,
@@ -125,7 +172,7 @@ export function buildPlotInventory(
       coordinate_kind: "center",
       source: "tree_inventory",
       summary: {
-        trees: group.length,
+        trees: logicalTrees.length,
         stems: group.reduce((sum, tree) => sum + treeStemCount(tree), 0),
       },
       has_coordinates: !!center,
@@ -150,7 +197,6 @@ export function plotMapCenter(
   if (plot.coordinate_kind !== "origin") return origin;
 
   const bearing = (Number(plot.bearing_deg ?? 90) * Math.PI) / 180;
-  // Titik pusat persegi 10 x 10 m dari sudut (0, 0), dengan bearing plot.
   const east = 5 * Math.sin(bearing) + 5 * Math.sin(bearing - Math.PI / 2);
   const north = 5 * Math.cos(bearing) + 5 * Math.cos(bearing - Math.PI / 2);
   const latRad = (origin[1] * Math.PI) / 180;

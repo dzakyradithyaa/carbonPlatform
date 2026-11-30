@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { api } from "../api";
+import { api, query } from "../api";
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ArrowUpRight,
   Crosshair,
   PanelRight,
   Trash2,
@@ -14,8 +15,8 @@ import {
 import type { Scan, Site, Survey, Tree, User } from "../types";
 import {
   buildPlotInventory,
+  groupTreesByIdentity,
   normalizePlotCode,
-  treeCoordinatesAreSharedPlotPoint,
 } from "../utils/plotInventory";
 import TreePanel from "./TreePanel";
 import type { PlotSummary } from "./TreePanel";
@@ -57,6 +58,7 @@ type Props = {
   selectedTree?: Tree;
   selectedPlotId?: string | null;
   onSelectPlot?: (id: string | null) => void;
+  onAnalyzeCarbon: () => void;
   refresh: number;
   isTableExpanded: boolean;
   isSmallMobile: boolean;
@@ -439,30 +441,126 @@ export default function MapRightPanel(p: Props) {
     p.onSelectPlot?.(id);
   };
   const selectedPlot = plotInventory.find((plot) => plot.id === selectedPlotId);
-  const selectedPlotTrees = selectedPlot
-    ? p.trees.filter(
-        (tree) =>
-          normalizePlotCode(tree.plot) === normalizePlotCode(selectedPlot.code)
-      )
-    : [];
-  const selectedPlotCarbon = selectedPlotTrees
-    .map((tree) => p.carbonValues[tree.id])
-    .filter(
-      (value): value is number => value != null && Number.isFinite(value)
+  const selectedPlotGroups = useMemo(() => {
+    if (!selectedPlot) return [];
+    const rows = p.trees.filter(
+      (tree) =>
+        normalizePlotCode(tree.plot) === normalizePlotCode(selectedPlot.code)
     );
-  const selectedPlotCarbonTotal = selectedPlotCarbon.length
-    ? selectedPlotCarbon.reduce((sum, value) => sum + value, 0)
+    return groupTreesByIdentity(rows);
+  }, [selectedPlot?.code, p.trees]);
+  const selectedPlotTrees = selectedPlotGroups.flatMap((group) => group.trees);
+  const selectedPlotTreeIdsKey = selectedPlotTrees
+    .map((tree) => tree.id)
+    .sort()
+    .join("|");
+  const [resolvedCarbonValues, setResolvedCarbonValues] = useState<
+    Record<string, number | null>
+  >({});
+
+  // Samakan sumber estimasi dengan detail pohon. Detail pohon memilih estimasi
+  // approved yang tidak stale, atau estimasi pertama sebagai fallback. Ringkasan
+  // plot mengambil nilai yang sama untuk setiap record batang di dalam plot.
+  useEffect(() => {
+    let active = true;
+    const missing = selectedPlotTrees.filter((tree) => {
+      const direct = p.carbonValues?.[tree.id];
+      const cacheKey = `${p.site.id}:${p.survey?.id || "no-survey"}:${
+        p.refresh
+      }:${tree.id}`;
+      return (
+        !(direct != null && Number.isFinite(Number(direct))) &&
+        !Object.prototype.hasOwnProperty.call(resolvedCarbonValues, cacheKey)
+      );
+    });
+    if (!missing.length)
+      return () => {
+        active = false;
+      };
+
+    Promise.all(
+      missing.map(async (tree) => {
+        const cacheKey = `${p.site.id}:${p.survey?.id || "no-survey"}:${
+          p.refresh
+        }:${tree.id}`;
+        try {
+          const estimates = await api<any[]>(
+            `/carbon/estimates?${query({
+              site_id: p.site.id,
+              tree_id: tree.id,
+              survey_id: p.survey?.id,
+            })}`
+          );
+          const estimate =
+            estimates.find(
+              (item) =>
+                item.status === "approved" &&
+                !item.stale &&
+                item.carbon_kg != null
+            ) || estimates.find((item) => item.carbon_kg != null);
+          const parsed =
+            estimate?.carbon_kg == null ? null : Number(estimate.carbon_kg);
+          return [
+            cacheKey,
+            parsed != null && Number.isFinite(parsed) ? parsed : null,
+          ] as const;
+        } catch {
+          return [cacheKey, null] as const;
+        }
+      })
+    ).then((entries) => {
+      if (!active) return;
+      setResolvedCarbonValues((previous) => {
+        const next = { ...previous };
+        for (const [key, value] of entries) next[key] = value;
+        return next;
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedPlotTreeIdsKey,
+    p.site.id,
+    p.survey?.id,
+    p.refresh,
+    p.carbonValues,
+    resolvedCarbonValues,
+  ]);
+
+  const carbonForTree = (tree: Tree): number | null => {
+    const direct = p.carbonValues?.[tree.id];
+    if (direct != null && Number.isFinite(Number(direct)))
+      return Number(direct);
+    const cacheKey = `${p.site.id}:${p.survey?.id || "no-survey"}:${
+      p.refresh
+    }:${tree.id}`;
+    const fallback = resolvedCarbonValues[cacheKey];
+    return fallback != null && Number.isFinite(Number(fallback))
+      ? Number(fallback)
+      : null;
+  };
+
+  const selectedPlotGroupCarbon = selectedPlotGroups.map((group) => {
+    const values = group.trees.map(carbonForTree);
+    const complete =
+      values.length > 0 && values.every((value) => value != null);
+    return {
+      group,
+      complete,
+      carbon: complete
+        ? values.reduce<number>((sum, value) => sum + Number(value), 0)
+        : null,
+    };
+  });
+  const measuredPlotGroups = selectedPlotGroupCarbon.filter(
+    (item) => item.complete && item.carbon != null
+  );
+  const selectedPlotCarbonAverage = measuredPlotGroups.length
+    ? measuredPlotGroups.reduce((sum, item) => sum + Number(item.carbon), 0) /
+      measuredPlotGroups.length
     : null;
-  const selectedPlotCarbonAverage = selectedPlotCarbon.length
-    ? selectedPlotCarbonTotal! / selectedPlotCarbon.length
-    : null;
-  const selectedPlotVisualOnlyTrees = treeCoordinatesAreSharedPlotPoint(
-    selectedPlotTrees
-  )
-    ? selectedPlotTrees.length
-    : selectedPlotTrees.filter(
-        (tree) => tree.longitude == null || tree.latitude == null
-      ).length;
   const [minimized, setMinimized] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem(MINI_KEY);
@@ -508,24 +606,55 @@ export default function MapRightPanel(p: Props) {
   const plotSummary = useMemo<PlotSummary | undefined>(() => {
     const plot = p.selectedTree?.plot;
     if (!plot) return undefined;
-    const same = p.trees.filter((tree) => tree.plot === plot);
-    const values = same
-      .map((tree) => p.carbonValues[tree.id])
-      .filter((v): v is number => v != null && Number.isFinite(v));
+    const same = p.trees.filter(
+      (tree) => normalizePlotCode(tree.plot) === normalizePlotCode(plot)
+    );
+    const groups = groupTreesByIdentity(same);
+    const values = groups
+      .map((group) => {
+        const stems = group.trees.map((tree) => {
+          const direct = p.carbonValues?.[tree.id];
+          if (direct != null && Number.isFinite(Number(direct)))
+            return Number(direct);
+          const fallback =
+            resolvedCarbonValues[
+              `${p.site.id}:${p.survey?.id || "no-survey"}:${p.refresh}:${
+                tree.id
+              }`
+            ];
+          return fallback != null && Number.isFinite(Number(fallback))
+            ? Number(fallback)
+            : null;
+        });
+        return stems.length && stems.every((value) => value != null)
+          ? stems.reduce<number>((sum, value) => sum + Number(value), 0)
+          : null;
+      })
+      .filter(
+        (value): value is number => value != null && Number.isFinite(value)
+      );
     return {
       name: plot,
-      count: same.length,
+      count: groups.length,
       avgCarbon: values.length
         ? values.reduce((a, b) => a + b, 0) / values.length
         : null,
     };
-  }, [p.selectedTree?.id, p.selectedTree?.plot, p.trees, p.carbonValues]);
+  }, [
+    p.selectedTree?.id,
+    p.selectedTree?.plot,
+    p.trees,
+    p.carbonValues,
+    p.survey?.id,
+    resolvedCarbonValues,
+  ]);
 
   const activeLayer = p.msLayers.find((l) => layerKey(l) === p.activeLayerKey);
   const dataCount = p.msLayers.length + p.scans.length;
 
   return (
     <aside
+      className="map-inspector"
       aria-label="Panel detail pohon dan data survei"
       style={{
         position: "absolute",
@@ -660,53 +789,37 @@ export default function MapRightPanel(p: Props) {
                         Jumlah pohon
                       </div>
                       <strong style={{ fontSize: 19 }}>
-                        {selectedPlot.summary?.trees ?? 0}
+                        {selectedPlotGroups.length ||
+                          selectedPlot.summary?.trees ||
+                          0}
                       </strong>
                     </div>
                     <div>
                       <div style={{ fontSize: 10, color: P.text2 }}>
-                        Jumlah batang
+                        Rata-rata karbon / pohon
                       </div>
-                      <strong style={{ fontSize: 19 }}>
-                        {selectedPlot.summary?.stems ?? 0}
+                      <strong style={{ fontSize: 15 }}>
+                        {selectedPlotCarbonAverage == null
+                          ? "—"
+                          : `${selectedPlotCarbonAverage.toLocaleString(
+                              "id-ID",
+                              { maximumFractionDigits: 2 }
+                            )} kg C`}
                       </strong>
-                    </div>
-                    <div
-                      style={{
-                        gridColumn: "1 / -1",
-                        borderTop: `1px solid ${P.hairline}`,
-                        paddingTop: 7,
-                        display: "grid",
-                        gridTemplateColumns: "repeat(2,minmax(0,1fr))",
-                        gap: 8,
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: 10, color: P.text2 }}>
-                          Total karbon
-                        </div>
-                        <strong style={{ fontSize: 15 }}>
-                          {selectedPlotCarbonTotal == null
-                            ? "—"
-                            : `${selectedPlotCarbonTotal.toLocaleString(
-                                "id-ID",
-                                { maximumFractionDigits: 2 }
-                              )} kg C`}
-                        </strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 10, color: P.text2 }}>
-                          Rata-rata / pohon
-                        </div>
-                        <strong style={{ fontSize: 15 }}>
-                          {selectedPlotCarbonAverage == null
-                            ? "—"
-                            : `${selectedPlotCarbonAverage.toLocaleString(
-                                "id-ID",
-                                { maximumFractionDigits: 2 }
-                              )} kg C`}
-                        </strong>
-                      </div>
+                      {selectedPlotCarbonAverage != null &&
+                        measuredPlotGroups.length !==
+                          selectedPlotGroups.length && (
+                          <div
+                            style={{
+                              marginTop: 2,
+                              fontSize: 9.5,
+                              color: P.text2,
+                            }}
+                          >
+                            {measuredPlotGroups.length} dari{" "}
+                            {selectedPlotGroups.length} pohon lengkap
+                          </div>
+                        )}
                     </div>
                     <div
                       style={{
@@ -728,26 +841,7 @@ export default function MapRightPanel(p: Props) {
                           )} · area visual 10 × 10 m`
                         : "Koordinat plot belum tersedia"}
                     </div>
-                    {selectedPlotVisualOnlyTrees > 0 && (
-                      <div
-                        style={{
-                          gridColumn: "1 / -1",
-                          borderRadius: 7,
-                          background: "#fff8e7",
-                          border: "1px solid #f1dfb4",
-                          padding: 8,
-                          fontSize: 10.5,
-                          lineHeight: 1.45,
-                          color: "#76551c",
-                        }}
-                      >
-                        {selectedPlotVisualOnlyTrees} pohon tidak memiliki
-                        koordinat individu. Posisi objek 3D pada peta disebar
-                        secara visual di dalam plot dan bukan GPS hasil
-                        pengukuran.
-                      </div>
-                    )}
-                    {selectedPlotTrees.length > 0 && (
+                    {selectedPlotGroups.length > 0 && (
                       <div
                         style={{
                           gridColumn: "1 / -1",
@@ -758,25 +852,83 @@ export default function MapRightPanel(p: Props) {
                         }}
                       >
                         <strong style={{ fontSize: 11 }}>Daftar pohon</strong>
-                        {selectedPlotTrees.map((tree) => (
+                        {selectedPlotGroupCarbon.map(({ group, carbon }) => (
                           <div
-                            key={tree.id}
+                            key={group.key}
                             style={{
                               display: "flex",
                               justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 10,
                               fontSize: 11,
                             }}
                           >
-                            <span>{tree.tag}</span>
-                            <span style={{ color: P.text2 }}>
-                              {Math.max(
-                                1,
-                                tree.observation?.branches?.length || 1
-                              )}{" "}
-                              batang
+                            <span>{group.tag}</span>
+                            <span
+                              style={{ color: P.text2, textAlign: "right" }}
+                            >
+                              {group.stems} batang
+                              {carbon != null
+                                ? ` · ${carbon.toLocaleString("id-ID", {
+                                    maximumFractionDigits: 2,
+                                  })} kg C`
+                                : " · karbon —"}
                             </span>
                           </div>
                         ))}
+                      </div>
+                    )}
+                    {selectedPlotGroups.length > 0 && (
+                      <div
+                        style={{
+                          gridColumn: "1 / -1",
+                          borderTop: `1px solid ${P.hairline}`,
+                          paddingTop: 9,
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: "1 1 130px" }}>
+                          <strong style={{ fontSize: 11, display: "block" }}>
+                            {selectedPlotCarbonAverage == null
+                              ? "Karbon belum dihitung"
+                              : "Hasil analisis tersedia"}
+                          </strong>
+                          <span style={{ fontSize: 10, color: P.text2 }}>
+                            {selectedPlotCarbonAverage == null
+                              ? "Lanjutkan ke tahap analisis untuk menghitung karbon pohon pada survei ini."
+                              : "Buka halaman analisis untuk melihat hasil dan status tinjauannya."}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={p.onAnalyzeCarbon}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 6,
+                            minHeight: 32,
+                            padding: "0 10px",
+                            border: `1px solid ${P.accent}`,
+                            borderRadius: 7,
+                            background: P.accent,
+                            color: "#fff",
+                            font: "inherit",
+                            fontSize: 11,
+                            fontWeight: 650,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {selectedPlotCarbonAverage == null
+                            ? "Mulai analisis"
+                            : "Lihat analisis"}
+                          <ArrowUpRight size={13} />
+                        </button>
                       </div>
                     )}
                   </div>
@@ -785,7 +937,7 @@ export default function MapRightPanel(p: Props) {
             ) : (
               <InfoCard>
                 Belum ada kolom PLOT pada inventaris pohon untuk dikelompokkan.
-                Unggah CSV yang memiliki kode plot dan koordinat agar petak
+                Unggah CSV yang memiliki kode plot dan koordinat plot agar petak
                 dapat ditampilkan di peta.
               </InfoCard>
             )}
@@ -823,12 +975,13 @@ export default function MapRightPanel(p: Props) {
                 onEdit={p.onEdit}
                 onSaved={p.onSaved}
                 onInspect={p.onInspect}
+                onAnalyzeCarbon={p.onAnalyzeCarbon}
                 notify={p.notify}
               />
             ) : (
               <InfoCard>
-                Klik satu pohon pada peta atau tabel inventaris untuk melihat
-                jenis, koordinat, profil, pengukuran karbon, riwayat, dan foto.
+                Klik satu objek pada peta atau tabel inventaris untuk melihat
+                jenis, profil, pengukuran karbon, riwayat, dan foto.
               </InfoCard>
             )}
           </Section>

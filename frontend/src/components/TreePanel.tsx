@@ -1,15 +1,9 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
+import { ArrowUpRight } from "lucide-react";
 import { api, post, query } from "../api";
 import type { Tree, Survey, User, Observation } from "../types";
 import { conditionLabels, formatNumber, formatDate } from "../types";
-import {
-  branchesOf,
-  hasRealBranches,
-  sumOfSquares,
-  squareOfSum,
-  equivalentDbh,
-} from "../utils/branchCarbon";
 import {
   Btn,
   EmptyNote,
@@ -39,6 +33,7 @@ type Props = {
   onEdit: (tree: Tree) => void;
   onSaved: () => void;
   onInspect: () => void;
+  onAnalyzeCarbon?: () => void;
   notify: (m: string) => void;
 };
 
@@ -53,23 +48,6 @@ const bigNumber: CSSProperties = {
   letterSpacing: -0.3,
   fontVariantNumeric: "tabular-nums",
 };
-const th: CSSProperties = {
-  padding: "6px 10px",
-  background: P.canvas,
-  color: P.text2,
-  fontSize: 11,
-  fontWeight: 600,
-  textAlign: "right",
-};
-const td: CSSProperties = {
-  padding: "6px 10px",
-  borderTop: `1px solid ${P.hairline}`,
-  fontSize: 12,
-  color: P.text,
-  textAlign: "right",
-  fontVariantNumeric: "tabular-nums",
-};
-
 const humanize = (v: string) => {
   const s = v.replaceAll("_", " ");
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -195,17 +173,11 @@ function Segmented({
   value: string;
   onChange: (key: string) => void;
 }) {
-  const [hoverKey, setHoverKey] = useState<string | null>(null);
   return (
     <div
+      className="tree-detail-tabs"
       role="tablist"
-      style={{
-        display: "flex",
-        gap: 2,
-        padding: 2,
-        borderRadius: 6,
-        background: P.track,
-      }}
+      aria-label="Bagian detail pohon"
     >
       {items.map(([key, label]) => {
         const selected = value === key;
@@ -215,28 +187,8 @@ function Segmented({
             type="button"
             role="tab"
             aria-selected={selected}
+            className={selected ? "active" : ""}
             onClick={() => onChange(key)}
-            onMouseEnter={() => setHoverKey(key)}
-            onMouseLeave={() => setHoverKey(null)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 26,
-              border: 0,
-              borderRadius: 4,
-              background: selected
-                ? P.surface
-                : hoverKey === key
-                ? P.press
-                : P.track,
-              boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.12)" : "none",
-              color: selected ? P.text : P.text2,
-              fontFamily: "inherit",
-              fontSize: 11.5,
-              fontWeight: selected ? 600 : 500,
-              cursor: "pointer",
-              transition: "background-color 0.15s ease",
-            }}
           >
             {label}
           </button>
@@ -257,6 +209,7 @@ export default function TreePanel({
   onEdit,
   onSaved,
   onInspect,
+  onAnalyzeCarbon,
   notify,
 }: Props) {
   const [tree, setTree] = useState<Tree | null>(null),
@@ -312,9 +265,6 @@ export default function TreePanel({
   const current = tree?.observation;
   const estimate =
     estimates.find((e) => e.status === "approved" && !e.stale) || estimates[0];
-  const branches = tree ? branchesOf(tree) : [];
-  const realBranches = tree ? hasRealBranches(tree) : false;
-  const sumSq = sumOfSquares(branches);
 
   async function upload(file: File) {
     setBusy(true);
@@ -353,10 +303,10 @@ export default function TreePanel({
   }
 
   const tabs: [string, string][] = [
-    ["profile", "Profil"],
+    ["profile", "Ringkasan"],
     ["observations", "Pengukuran"],
     ["history", "Riwayat"],
-    ["photos", "Foto"],
+    ["photos", "Berkas"],
   ];
 
   const openReview = (obs: Observation, status: string) => {
@@ -366,14 +316,7 @@ export default function TreePanel({
   };
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: 6,
-        minWidth: 0,
-      }}
-    >
+    <div className="tree-panel-content">
       {loading ? (
         <div style={{ ...card, padding: 12, fontSize: 12, color: P.text2 }}>
           Memuat detail pohon…
@@ -384,7 +327,10 @@ export default function TreePanel({
         tree && (
           <>
             {/* Identitas pohon */}
-            <div style={{ ...card, padding: "10px 12px" }}>
+            <div
+              className="tree-detail-identity"
+              style={{ ...card, padding: "12px 13px" }}
+            >
               <div
                 style={{
                   display: "flex",
@@ -458,8 +404,8 @@ export default function TreePanel({
                 </GroupLabel>
                 <div style={{ display: "flex", gap: 6 }}>
                   <Metric
-                    label="DBH ekuivalen"
-                    value={branches.length ? Math.sqrt(sumSq) : current?.dbh_cm}
+                    label="DBH batang"
+                    value={current?.dbh_cm}
                     unit="cm"
                     digits={1}
                   />
@@ -497,20 +443,43 @@ export default function TreePanel({
                           marginTop: 8,
                         }}
                       >
-                        {estimate.stale && (
-                          <Pill tone="amber">Perlu dihitung ulang</Pill>
-                        )}
                         {estimate.is_demo && <Pill>Model demonstrasi</Pill>}
                         <Pill
                           tone={
-                            estimate.status === "approved" ? "green" : "neutral"
+                            estimate.stale ||
+                            estimate.status === "changes_requested"
+                              ? "amber"
+                              : estimate.status === "approved"
+                              ? "green"
+                              : estimate.status === "submitted"
+                              ? "blue"
+                              : "neutral"
                           }
                         >
-                          {estimate.status === "approved"
+                          {estimate.stale
+                            ? "Perlu dihitung ulang"
+                            : estimate.status === "approved"
                             ? "Hasil disetujui"
-                            : "Otomatis, belum disetujui"}
+                            : estimate.status === "changes_requested"
+                            ? "Perlu perbaikan"
+                            : estimate.status === "submitted"
+                            ? "Menunggu tinjauan"
+                            : "Draf hasil"}
                         </Pill>
                       </div>
+                      {onAnalyzeCarbon &&
+                        (estimate.stale || estimate.status !== "approved") && (
+                          <button
+                            type="button"
+                            className="button secondary small tree-carbon-action"
+                            onClick={onAnalyzeCarbon}
+                          >
+                            {estimate.stale
+                              ? "Buka untuk hitung ulang"
+                              : "Buka hasil untuk diperiksa"}{" "}
+                            <ArrowUpRight size={13} />
+                          </button>
+                        )}
                       {estimate.stddev_kg != null && (
                         <div style={{ ...smallLabel, marginTop: 8 }}>
                           Simpangan baku {fmt(estimate.stddev_kg)} kg C
@@ -518,8 +487,20 @@ export default function TreePanel({
                       )}
                     </>
                   ) : (
-                    <div style={{ marginTop: 4, fontSize: 12, color: P.text2 }}>
-                      Belum tersedia untuk survei ini
+                    <div className="tree-carbon-empty">
+                      <p>
+                        Karbon belum dihitung untuk survei ini. Data pengukuran
+                        tetap tersimpan.
+                      </p>
+                      {onAnalyzeCarbon && (
+                        <button
+                          type="button"
+                          className="button secondary small"
+                          onClick={onAnalyzeCarbon}
+                        >
+                          Buka tahap analisis <ArrowUpRight size={13} />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -537,7 +518,7 @@ export default function TreePanel({
                     ) : undefined
                   }
                 >
-                  Jenis dan koordinat pohon
+                  Jenis pohon
                 </GroupLabel>
                 <KeyValueList
                   rows={
@@ -546,34 +527,6 @@ export default function TreePanel({
                         id: "species",
                         label: "Jenis / nama ilmiah",
                         value: <em>{tree.species || "Belum diketahui"}</em>,
-                      },
-                      {
-                        id: "lat",
-                        label: "Lintang",
-                        value: tree.latitude.toFixed(7),
-                      },
-                      {
-                        id: "lng",
-                        label: "Bujur",
-                        value: tree.longitude.toFixed(7),
-                      },
-                      {
-                        id: "source",
-                        label: "Sumber posisi",
-                        value: tree.location_source || MISSING,
-                      },
-                      {
-                        id: "accuracy",
-                        label: "Akurasi posisi",
-                        value:
-                          tree.position_accuracy_m == null
-                            ? "Belum dinilai"
-                            : `${formatNumber(tree.position_accuracy_m)} m`,
-                      },
-                      {
-                        id: "branches",
-                        label: "Jumlah cabang",
-                        value: realBranches ? branches.length : MISSING,
                       },
                       ...(plotSummary
                         ? [
@@ -628,97 +581,52 @@ export default function TreePanel({
 
             {tab === "observations" && (
               <>
-                <GroupLabel right={`${branches.length} cabang`}>
-                  Cabang dan perhitungan karbon
+                <GroupLabel
+                  right={
+                    estimate
+                      ? `${formatNumber(estimate.carbon_kg)} kg C`
+                      : "Belum dihitung"
+                  }
+                >
+                  Perhitungan karbon batang
                 </GroupLabel>
-                {branches.length ? (
+                {current ? (
                   <>
-                    <div style={{ ...card, overflowX: "auto" }}>
-                      <table
-                        style={{ width: "100%", borderCollapse: "collapse" }}
-                      >
-                        <thead>
-                          <tr>
-                            <th style={{ ...th, textAlign: "left" }}>Cabang</th>
-                            <th style={th}>d (cm)</th>
-                            <th style={th}>d² (cm²)</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {branches.map((b, i) => (
-                            <tr key={b.id || i}>
-                              <td style={{ ...td, textAlign: "left" }}>
-                                {b.label || `Cabang ${i + 1}`}
-                              </td>
-                              <td style={td}>
-                                {formatNumber(b.diameter_cm, 2)}
-                              </td>
-                              <td style={td}>
-                                {formatNumber(b.diameter_cm ** 2, 2)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                        <tfoot>
-                          <tr>
-                            <td
-                              style={{
-                                ...td,
-                                textAlign: "left",
-                                fontWeight: 600,
-                                background: P.canvas,
-                              }}
-                              colSpan={2}
-                            >
-                              Σ d²
-                            </td>
-                            <td
-                              style={{
-                                ...td,
-                                fontWeight: 600,
-                                background: P.canvas,
-                              }}
-                            >
-                              {formatNumber(sumSq, 2)}
-                            </td>
-                          </tr>
-                        </tfoot>
-                      </table>
+                    <div
+                      style={{
+                        ...card,
+                        padding: "10px 12px",
+                        display: "grid",
+                        gridTemplateColumns: "repeat(2,minmax(0,1fr))",
+                        gap: 10,
+                      }}
+                    >
+                      <div>
+                        <div style={smallLabel}>DBH batang</div>
+                        <strong style={{ ...bigNumber, fontSize: 17 }}>
+                          {fmtUnit(current.dbh_cm, "cm")}
+                        </strong>
+                      </div>
+                      <div>
+                        <div style={smallLabel}>Karbon batang</div>
+                        <strong style={{ ...bigNumber, fontSize: 17 }}>
+                          {estimate
+                            ? `${formatNumber(estimate.carbon_kg, 2)} kg C`
+                            : MISSING}
+                        </strong>
+                      </div>
                     </div>
-                    <KeyValueList
-                      rows={[
-                        {
-                          id: "eqdbh",
-                          label: "DBH ekuivalen √Σd²",
-                          value: `${formatNumber(
-                            equivalentDbh(branches),
-                            2
-                          )} cm`,
-                        },
-                        {
-                          id: "carbon",
-                          label: "Estimasi karbon",
-                          value: estimate
-                            ? `${formatNumber(estimate.carbon_kg)} kg C`
-                            : MISSING,
-                        },
-                      ]}
-                    />
                     <Hint>
-                      Karbon dihitung dari kuadrat diameter{" "}
-                      <b style={{ color: P.text }}>
-                        tiap cabang lalu dijumlahkan
-                      </b>{" "}
-                      (Σd²), bukan kuadrat dari jumlah diameter ((Σd)² ={" "}
-                      {formatNumber(squareOfSum(branches), 2)} cm²).
-                      {!realBranches
-                        ? " Data cabang belum ada, jadi DBH dipakai sebagai satu batang."
-                        : ""}
+                      Metode Nyamplung menghitung karbon pada setiap batang
+                      menggunakan DBH. Nilai batang dengan identitas pohon yang
+                      sama dijumlahkan menjadi karbon per pohon, kemudian
+                      direkap menurut plot.
                     </Hint>
                   </>
                 ) : (
-                  <EmptyNote title="Data cabang belum ada">
-                    Isi diameter cabang atau DBH agar karbon dapat dihitung.
+                  <EmptyNote title="Belum ada pengukuran batang">
+                    Tambahkan keliling atau DBH pada survei ini untuk menyiapkan
+                    perhitungan karbon.
                   </EmptyNote>
                 )}
 
@@ -782,6 +690,8 @@ export default function TreePanel({
                         </Btn>
                       )}
                       {canEdit &&
+                        !canReview &&
+                        current.observer_id === user.id &&
                         ["draft", "changes_requested"].includes(
                           current.status
                         ) && (
@@ -793,26 +703,29 @@ export default function TreePanel({
                             Ajukan tinjauan
                           </Btn>
                         )}
-                      {canReview && current.status === "submitted" && (
-                        <>
-                          <Btn
-                            full
-                            variant="primary"
-                            onClick={() => openReview(current, "approved")}
-                          >
-                            Setujui pengamatan
-                          </Btn>
-                          <Btn
-                            full
-                            variant="secondary"
-                            onClick={() =>
-                              openReview(current, "changes_requested")
-                            }
-                          >
-                            Minta perbaikan
-                          </Btn>
-                        </>
-                      )}
+                      {canReview &&
+                        ["draft", "submitted", "changes_requested"].includes(
+                          current.status
+                        ) && (
+                          <>
+                            <Btn
+                              full
+                              variant="primary"
+                              onClick={() => openReview(current, "approved")}
+                            >
+                              Setujui pengukuran
+                            </Btn>
+                            <Btn
+                              full
+                              variant="secondary"
+                              onClick={() =>
+                                openReview(current, "changes_requested")
+                              }
+                            >
+                              Minta perbaikan
+                            </Btn>
+                          </>
+                        )}
                     </div>
                   </>
                 ) : (

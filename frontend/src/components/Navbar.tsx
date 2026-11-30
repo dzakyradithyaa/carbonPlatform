@@ -45,7 +45,7 @@ const navGroups: NavGroup[] = [
     items: [
       ["carbon", "Analisis karbon", ChartNoAxesCombined],
       ["reports", "Laporan", FileText],
-      ["review", "Tinjauan", ClipboardCheck],
+      ["review", "Tinjauan peta", ClipboardCheck],
     ],
   },
 ];

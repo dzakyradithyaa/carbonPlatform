@@ -1649,6 +1649,7 @@ export default function MapPage(p: Props) {
                     selectedTree={p.selectedTree}
                     selectedPlotId={selectedPlotId}
                     onSelectPlot={(id) => selectPlot(id, false)}
+                    onAnalyzeCarbon={() => p.navigate("carbon")}
                     refresh={p.refresh}
                     isTableExpanded={isTableExpanded}
                     isSmallMobile={paneSmall}

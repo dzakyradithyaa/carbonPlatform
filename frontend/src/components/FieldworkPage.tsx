@@ -18,6 +18,7 @@ import {
   TriangleAlert,
   CalendarDays,
   Wrench,
+  ShieldCheck,
 } from "lucide-react";
 import { api, post, patch, ApiError } from "../api";
 import type { Site, Survey, User } from "../types";
@@ -47,6 +48,7 @@ type Props = {
   onRefresh: () => void;
   onSurveysChanged: () => void;
   onOpenTree: (id: string) => void;
+  onOpenCarbon?: () => void;
   notify: (m: string) => void;
 };
 const UNIDENTIFIED = "Belum teridentifikasi";
@@ -64,6 +66,7 @@ export default function FieldworkPage({
   onRefresh,
   onSurveysChanged,
   onOpenTree,
+  onOpenCarbon,
   notify,
 }: Props) {
   const canEdit = user.role !== "viewer";
@@ -160,6 +163,16 @@ export default function FieldworkPage({
         </div>
         {survey && (
           <div className="button-group">
+            {onOpenCarbon && (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={onOpenCarbon}
+              >
+                <ShieldCheck size={15} />
+                Periksa data & analisis
+              </button>
+            )}
             <a
               className="button secondary"
               href={`/api/fieldwork/export?survey_id=${survey.id}&sheet=plots`}
@@ -203,6 +216,21 @@ export default function FieldworkPage({
         </section>
       ) : loading && !data ? (
         <Spinner />
+      ) : !data ? (
+        <section className="surface">
+          <Empty
+            title="Data protokol belum dapat dimuat"
+            icon={<TriangleAlert size={30} />}
+          >
+            Permintaan data survei gagal diproses. Coba muat ulang setelah
+            memastikan backend berjalan. Detail kesalahan ditampilkan di atas.
+          </Empty>
+          <div className="center-actions">
+            <button className="button primary" onClick={reload}>
+              Coba muat ulang
+            </button>
+          </div>
+        </section>
       ) : (
         data && (
           <>

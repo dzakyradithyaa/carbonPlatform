@@ -2,7 +2,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import re
 import secrets
 from collections import defaultdict, deque
@@ -15,12 +14,12 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 from pyproj import Geod
 from shapely.geometry import shape
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 from .auth import ALLOWED_ORIGINS, COOKIE_SECURE, CSRF_COOKIE, SESSION_COOKIE, check_origin, current_user, digest, ensure_site_access, password_hash, require_admin, require_editor, require_reviewer, verify_password
 from .db import ASSET_DIR, get_db
 from .models import Attachment, AuditEvent, DatasetLayer, ImportBatch, LoginSession, Membership, Observation, Site, Survey, Tree, TreeGeometryRevision, User, now, uid
-from .schemas import LayerInput, LoginInput, ObservationCorrection, ObservationInput, ReviewInput, SiteInput, SurveyInput, SurveyPatch, TreeInput, TreePatch, UserInput, UserPatch
+from .schemas import BatchReviewInput, LayerInput, LoginInput, ObservationCorrection, ObservationInput, ReviewInput, SiteInput, SurveyInput, SurveyPatch, TreeInput, TreePatch, UserInput, UserPatch
 
 router = APIRouter(prefix="/api")
 _attempts = defaultdict(deque)
@@ -401,8 +400,8 @@ def review_observation(observation_id: str, data: ReviewInput, user: User = Depe
         raise HTTPException(409, "Approved observations require a correction before another review")
     if data.status == "changes_requested" and len(data.reason) < 3:
         raise HTTPException(422, "Explain the requested changes")
-    if data.status == "approved" and (observation.dbh_cm is None or observation.height_m is None) and not observation.missing_reason and observation.condition not in {"not_observed", "dead"}:
-        raise HTTPException(422, "Explain missing measurements before approving this observation")
+    if data.status == "approved" and observation.dbh_cm is None and not observation.missing_reason and observation.condition not in {"not_observed", "dead"}:
+        raise HTTPException(422, "DBH is required for the Nyamplung carbon equation. Explain why it is missing before approving this observation.")
     before = serialize(observation)
     observation.status = data.status
     observation.revision += 1
@@ -411,6 +410,65 @@ def review_observation(observation_id: str, data: ReviewInput, user: User = Depe
     audit(db, user, tree.site_id, "observation.reviewed", before=before, after=serialize(observation), reason=data.reason, tree_id=tree.id)
     db.commit()
     return serialize(observation)
+
+
+@router.post("/observations/review-batch")
+def review_observations_batch(data: BatchReviewInput, user: User = Depends(require_reviewer), db: Session = Depends(get_db)):
+    """Approve a selected set of current observations atomically, optionally limited to one plot."""
+    survey = get_survey(db, user, data.survey_id, data.site_id)
+    superseded_ids = select(Observation.supersedes_id).where(Observation.supersedes_id.is_not(None))
+    query = (
+        select(Observation, Tree)
+        .join(Tree, Tree.id == Observation.tree_id)
+        .where(
+            Observation.id.in_(data.observation_ids),
+            Observation.survey_id == survey.id,
+            Tree.site_id == survey.site_id,
+            Observation.id.not_in(superseded_ids),
+        )
+        .with_for_update()
+    )
+    records = list(db.execute(query).all())
+    if len(records) != len(data.observation_ids):
+        raise HTTPException(409, "Sebagian pengukuran sudah berubah, bukan bagian survei ini, atau bukan revisi terbaru. Muat ulang daftar sebelum menyetujui.")
+    if data.plot_code is not None and any((tree.plot or "") != data.plot_code for _, tree in records):
+        raise HTTPException(422, "Daftar pengukuran berisi pohon dari plot yang berbeda.")
+
+    not_reviewable = [
+        tree.tag for observation, tree in records
+        if observation.status not in {"draft", "submitted"}
+    ]
+    if not_reviewable:
+        raise HTTPException(409, {"message": "Sebagian pengukuran bukan berstatus draf atau menunggu tinjauan. Muat ulang daftar sebelum menyetujui.", "trees": not_reviewable})
+
+    missing_dbh = [
+        tree.tag for observation, tree in records
+        if observation.dbh_cm is None
+        and not observation.missing_reason
+        and observation.condition not in {"not_observed", "dead"}
+    ]
+    if missing_dbh:
+        raise HTTPException(422, {"message": "Sebagian pengukuran belum memiliki DBH atau alasan data kosong.", "trees": missing_dbh})
+
+    approved_at = now()
+    for observation, tree in records:
+        before = serialize(observation)
+        observation.status = "approved"
+        observation.revision += 1
+        observation.reviewed_by = user.id
+        observation.reviewed_at = approved_at
+        audit(db, user, tree.site_id, "observation.reviewed", before=before, after=serialize(observation), reason=data.reason, tree_id=tree.id)
+
+    db.commit()
+    return {
+        "survey_id": survey.id,
+        "plot_code": data.plot_code,
+        "approved_count": len(records),
+        "observation_ids": [observation.id for observation, _ in records],
+        "tree_tags": [tree.tag for _, tree in records],
+        "reviewed_by": user.id,
+        "reviewed_at": approved_at,
+    }
 
 
 @router.post("/trees/{tree_id}/attachments", status_code=201)
@@ -484,84 +542,98 @@ def add_layer(data: LayerInput, user: User = Depends(require_editor), db: Sessio
 
 
 CSV_HEADER_ALIASES = {
-    # Identity: a repeated tag within one plot means several measured stems of one tree.
-    "tag": "tag", "kode_pohon": "tag", "no_pohon": "tag", "id_pohon": "tag",
-    "tree_id": "tag", "tree_tag": "tag", "tree_no": "tag", "tree_number": "tag", "kode": "tag", "nomor_pohon": "tag", "no_individu": "tag", "nomor_individu": "tag", "id_individu": "tag",
-    "species": "species", "species_name": "species", "spesies": "species", "nama_spesies": "species", "jenis": "species", "nama_jenis": "species",
-    "nama_ilmiah": "species", "jenis_pohon": "species", "nama_lokal": "species",
-    "plot": "plot", "plot_code": "plot", "kode_plot": "plot", "nomor_plot": "plot", "plot_number": "plot", "no_plot": "plot", "petak": "plot", "plot_id": "plot", "blok": "plot",
-    # Generic No/nomor is a row number, not necessarily a stable tree tag.
-    "no": "row_no", "nomor": "row_no", "row": "row_no", "row_no": "row_no", "index": "row_no",
-    "stem": "stem_no", "stem_no": "stem_no", "stem_number": "stem_no", "stem_id": "stem_no", "branch_no": "stem_no", "branch_number": "stem_no", "branch_id": "stem_no",
-    "no_batang": "stem_no", "nomor_batang": "stem_no", "kode_batang": "stem_no", "batang_ke": "stem_no", "no_cabang": "stem_no", "nomor_cabang": "stem_no",
-    "longitude": "longitude", "lon": "longitude", "lng": "longitude", "long": "longitude",
-    "bujur": "longitude", "x": "longitude", "easting": "longitude", "east": "longitude", "utm_x": "longitude",
-    "latitude": "latitude", "lat": "latitude", "lintang": "latitude", "y": "latitude",
-    "northing": "latitude", "north": "latitude", "utm_y": "latitude",
-    "dbh_cm": "dbh_cm", "dbh": "dbh_cm", "diameter": "dbh_cm", "diameter_cm": "dbh_cm",
-    "diameter_batang": "dbh_cm", "diameter_batang_cm": "dbh_cm",
-    "circumference_cm": "circumference_cm", "keliling": "circumference_cm", "keliling_cm": "circumference_cm",
-    "keliling_batang": "circumference_cm", "cbh": "circumference_cm", "cbh_cm": "circumference_cm",
-    "girth": "circumference_cm", "girth_cm": "circumference_cm",
-    # Plot-local offsets are intentionally distinct from GPS X/Y.
-    "x_m": "x_m", "posisi_x_m": "x_m", "offset_x_m": "x_m", "jarak_x_m": "x_m",
-    "y_m": "y_m", "posisi_y_m": "y_m", "offset_y_m": "y_m", "jarak_y_m": "y_m",
-    "plot_longitude": "plot_longitude", "plot_lon": "plot_longitude", "bujur_plot": "plot_longitude",
-    "plot_latitude": "plot_latitude", "plot_lat": "plot_latitude", "lintang_plot": "plot_latitude",
-    "plot_coordinate_x": "plot_coordinate_x", "plot_x": "plot_coordinate_x", "easting_plot": "plot_coordinate_x",
-    "plot_coordinate_y": "plot_coordinate_y", "plot_y": "plot_coordinate_y", "northing_plot": "plot_coordinate_y",
-    "plot_coordinate_crs": "plot_coordinate_crs", "plot_crs": "plot_coordinate_crs", "crs_plot": "plot_coordinate_crs",
-    "plot_bearing_deg": "plot_bearing_deg", "bearing_deg": "plot_bearing_deg", "azimuth_plot": "plot_bearing_deg",
-    "height_m": "height_m", "height": "height_m", "tinggi": "height_m", "tinggi_m": "height_m",
-    "condition": "condition", "kondisi": "condition", "status": "condition",
-    "observed_at": "observed_at", "tanggal": "observed_at", "date": "observed_at", "tanggal_survei": "observed_at",
-    "notes": "notes", "catatan": "notes", "keterangan": "notes",
-    "location_source": "location_source", "position_accuracy_m": "position_accuracy_m", "akurasi_m": "position_accuracy_m",
-    "measurement_method": "measurement_method", "metode": "measurement_method",
-    "missing_reason": "missing_reason", "alasan_kosong": "missing_reason",
+    "tag": "tag",
+    "kode_pohon": "tag",
+    "no_pohon": "tag",
+    "id_pohon": "tag",
+    "tree_id": "tag",
+    "kode": "tag",
+    "nomor_pohon": "tag",
+    "species": "species",
+    "spesies": "species",
+    "jenis": "species",
+    "nama_jenis": "species",
+    "nama_ilmiah": "species",
+    "jenis_pohon": "species",
+    "plot": "plot",
+    "kode_plot": "plot",
+    "petak": "plot",
+    "plot_id": "plot",
+    "longitude": "longitude",
+    "lon": "longitude",
+    "lng": "longitude",
+    "long": "longitude",
+    "bujur": "longitude",
+    "x": "longitude",
+    "latitude": "latitude",
+    "lat": "latitude",
+    "lintang": "latitude",
+    "y": "latitude",
+    "dbh_cm": "dbh_cm",
+    "dbh": "dbh_cm",
+    "diameter": "dbh_cm",
+    "diameter_cm": "dbh_cm",
+    "height_m": "height_m",
+    "height": "height_m",
+    "tinggi": "height_m",
+    "tinggi_m": "height_m",
+    "condition": "condition",
+    "kondisi": "condition",
+    "status": "condition",
+    "observed_at": "observed_at",
+    "tanggal": "observed_at",
+    "date": "observed_at",
+    "tanggal_survei": "observed_at",
+    "notes": "notes",
+    "catatan": "notes",
+    "keterangan": "notes",
+    "location_source": "location_source",
+    "position_accuracy_m": "position_accuracy_m",
+    "akurasi_m": "position_accuracy_m",
+    "measurement_method": "measurement_method",
+    "metode": "measurement_method",
+    "missing_reason": "missing_reason",
+    "alasan_kosong": "missing_reason",
 }
 
 CARBON_METRIC_ALIASES = {
-    "carbon_kg", "carbon", "karbon", "stok_karbon", "carbon_stock", "carbon_stock_kg",
-    "biomassa", "biomassa_kg", "agb", "agb_kg", "co2e", "co2e_kg", "wood_density", "kerapatan_kayu",
+    "carbon_kg",
+    "carbon",
+    "karbon",
+    "stok_karbon",
+    "carbon_stock",
+    "carbon_stock_kg",
+    "biomassa",
+    "biomassa_kg",
+    "agb",
+    "agb_kg",
+    "co2e",
+    "co2e_kg",
+    "wood_density",
+    "kerapatan_kayu",
 }
+
 CONDITION_ALIASES = {
-    "hidup": "alive", "alive": "alive", "rusak": "damaged", "damaged": "damaged",
-    "mati": "dead", "dead": "dead", "tidak_teramati": "not_observed", "not_observed": "not_observed",
+    "hidup": "alive",
+    "alive": "alive",
+    "rusak": "damaged",
+    "damaged": "damaged",
+    "mati": "dead",
+    "dead": "dead",
+    "tidak_teramati": "not_observed",
+    "not_observed": "not_observed",
 }
+
 DECIMAL_COMMA_RE = re.compile(r"^-?\d+,\d+$")
-NUMERIC_FIELDS = {
-    "longitude", "latitude", "dbh_cm", "circumference_cm", "height_m", "position_accuracy_m",
-    "x_m", "y_m", "plot_longitude", "plot_latitude", "plot_coordinate_x", "plot_coordinate_y", "plot_bearing_deg",
-}
-IMPORT_METADATA_FIELDS = {"row_no", "stem_no", "plot_longitude", "plot_latitude", "plot_coordinate_x", "plot_coordinate_y", "plot_coordinate_crs", "plot_bearing_deg", "x_m", "y_m", "circumference_cm"}
+NUMERIC_FIELDS = {"longitude", "latitude", "dbh_cm", "height_m", "position_accuracy_m"}
 
 
 def _norm_col_key(raw: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", (raw or "").strip().lower()).strip("_")
 
 
-def _number(value, field):
-    if value in (None, ""):
-        return None
-    try:
-        number = float(str(value).replace(",", "."))
-    except (TypeError, ValueError):
-        raise ValueError(f"Kolom {field} harus berupa angka")
-    if not math.isfinite(number):
-        raise ValueError(f"Kolom {field} harus berupa angka terbatas")
-    return number
-
-
 def import_summary(batch):
-    source_rows = sum(len(row.get("source_rows", [])) or 1 for row in batch.rows)
-    return {
-        "id": batch.id, "filename": batch.filename, "valid_rows": len(batch.rows),
-        "source_rows": source_rows,
-        "plots_count": len({row.get("plot", {}).get("code") for row in batch.rows if row.get("plot")}),
-        "stems_count": sum(row.get("stems_count", 1) for row in batch.rows),
-        "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "result": batch.result,
-    }
+    return {"id": batch.id, "filename": batch.filename, "valid_rows": len(batch.rows), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "result": batch.result}
 
 
 @router.post("/imports/preview")
@@ -569,7 +641,6 @@ async def import_preview(
     file: UploadFile = File(...),
     site_id_form: str | None = Form(None, alias="site_id"),
     survey_id_form: str | None = Form(None, alias="survey_id"),
-    source_filename: str | None = Form(None, alias="source_filename"),
     site_id_query: str | None = Query(None, alias="site_id"),
     survey_id_query: str | None = Query(None, alias="survey_id"),
     user: User = Depends(require_editor),
@@ -587,7 +658,6 @@ async def import_preview(
     existing = db.scalar(select(ImportBatch).where(ImportBatch.site_id == site_id, ImportBatch.survey_id == survey_id, ImportBatch.sha256 == sha))
     if existing:
         return import_summary(existing)
-
     try:
         source = content.decode("utf-8-sig")
         if source.lstrip().startswith("{"):
@@ -613,359 +683,100 @@ async def import_preview(
             reader = csv.DictReader(io.StringIO(source), delimiter=delimiter)
             if not reader.fieldnames:
                 raise ValueError("Berkas CSV kosong atau tidak memiliki baris header.")
+            mapped_headers = {_norm_col_key(h) for h in reader.fieldnames if h}
+            canonical_headers = {CSV_HEADER_ALIASES.get(k, k) for k in mapped_headers}
+            if not {"longitude", "latitude"}.issubset(canonical_headers):
+                raise ValueError(f"Kolom koordinat longitude/latitude (atau bujur/lintang) tidak ditemukan. Header terbaca: {reader.fieldnames}")
             raw_rows = list(reader)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as error:
         raise HTTPException(422, f"Unable to read inventory: {error}")
     if len(raw_rows) > 10000 or not raw_rows:
-        raise HTTPException(422, "Import between 1 and 10,000 source rows per batch")
-
-    from .fieldwork import SamplePlot, to_wgs84, tree_position
-
+        raise HTTPException(422, "Import between 1 and 10,000 trees per batch")
+    rows, errors, seen = [], [], set()
+    existing_tags = set(db.scalars(select(Tree.tag).where(Tree.site_id == site_id)))
+    tree_fields = set(TreeInput.model_fields) - {"site_id", "survey_id", "crown_geojson"}
+    observation_fields = set(ObservationInput.model_fields) - {"survey_id"}
     survey = db.get(Survey, survey_id)
     default_date = (survey.acquired_at if survey and survey.acquired_at else "") or date.today().isoformat()
-    tree_fields = set(TreeInput.model_fields) - {"site_id", "survey_id", "crown_geojson"}
-    existing_tags = {tag.casefold() for tag in db.scalars(select(Tree.tag).where(Tree.site_id == site_id))}
-    errors: list[dict] = []
-    grouped: dict[tuple[str, str], list[dict]] = {}
-    groups_by_tag: dict[str, set[str]] = {}
-    carbon_columns_seen = False
-    existing_plots = {
-        plot.code.casefold(): plot
-        for plot in db.scalars(select(SamplePlot).where(SamplePlot.site_id == site_id, SamplePlot.survey_id == survey_id))
-    }
 
     for index, raw in enumerate(raw_rows, start=2):
         try:
             if "_error" in raw:
                 raise ValueError(raw["_error"])
-            if not any(str(value or "").strip() for value in raw.values()):
+            if not any(str(v or "").strip() for v in raw.values()):
                 continue
-            clean: dict[str, object] = {}
+
+            clean = {}
+            carbon_extras = {}
             fallback_no = ""
-            for raw_key, raw_value in raw.items():
-                if raw_key is None:
+            for raw_k, raw_v in raw.items():
+                if raw_k is None:
                     continue
-                value = str(raw_value).strip() if raw_value is not None else ""
-                if not value:
+                val = str(raw_v).strip() if raw_v is not None else ""
+                if not val:
                     continue
-                key = _norm_col_key(raw_key)
-                if key in {"no", "nomor", "row", "row_no", "index"}:
-                    fallback_no = value
+                norm_k = _norm_col_key(raw_k)
+                if norm_k in {"no", "nomor", "id", "index"}:
+                    fallback_no = val
                     continue
-                if key in CARBON_METRIC_ALIASES:
-                    carbon_columns_seen = True
-                    continue  # Imported carbon/AGB values are never treated as a calculation.
-                canonical = CSV_HEADER_ALIASES.get(key, key)
-                if canonical in NUMERIC_FIELDS:
-                    value = _number(value, canonical)
-                    if value is None:
-                        continue
-                if canonical == "condition":
-                    value = CONDITION_ALIASES.get(_norm_col_key(value), str(value).lower())
-                clean[canonical] = value
+                if norm_k in CARBON_METRIC_ALIASES:
+                    num_str = val.replace(",", ".") if DECIMAL_COMMA_RE.match(val) else val
+                    try:
+                        carbon_extras[norm_k] = float(num_str)
+                    except ValueError:
+                        carbon_extras[norm_k] = val
+                    continue
+                canonical_k = CSV_HEADER_ALIASES.get(norm_k, norm_k)
+                if canonical_k in NUMERIC_FIELDS and DECIMAL_COMMA_RE.match(val):
+                    val = val.replace(",", ".")
+                if canonical_k == "condition":
+                    val = CONDITION_ALIASES.get(_norm_col_key(val), val.lower())
+                clean[canonical_k] = val
 
-            plot_code = str(clean.get("plot") or "").strip()
-            if plot_code:
-                plot_code = re.sub(r"[^A-Za-z0-9._-]+", "-", plot_code).strip("-._")[:40]
-                if not plot_code:
-                    raise ValueError("Kode plot tidak valid")
-                clean["plot"] = plot_code
-            existing_plot = existing_plots.get(plot_code.casefold()) if plot_code else None
-            if existing_plot:
-                # Use the saved spelling and orientation for an existing plot.
-                plot_code = existing_plot.code
-                clean["plot"] = plot_code
-            explicit_bearing = clean.get("plot_bearing_deg")
-            plot_bearing = (
-                float(explicit_bearing) if explicit_bearing is not None
-                else float(existing_plot.bearing_deg) if existing_plot else None
-            )
-            if plot_bearing is not None and not (0 <= plot_bearing < 360):
-                raise ValueError("Arah sumbu plot harus berada pada rentang 0 sampai kurang dari 360 derajat")
-            if existing_plot and explicit_bearing is not None and abs(float(plot_bearing) - float(existing_plot.bearing_deg)) > 0.01:
-                raise ValueError(f"Arah sumbu plot {plot_code} berbeda dari data plot yang sudah tersimpan. Samakan bearing atau koreksi plot terlebih dahulu.")
-            plot_spatial_fields = (
-                "x_m", "y_m", "plot_longitude", "plot_latitude",
-                "plot_coordinate_x", "plot_coordinate_y", "plot_bearing_deg",
-            )
-            if not plot_code and any(clean.get(field) is not None for field in plot_spatial_fields):
-                raise ValueError("Kode plot wajib diisi untuk menyimpan origin atau posisi lokal pohon.")
-            tag = str(clean.get("tag") or "").strip()
-            if not tag:
-                candidate = f"{plot_code}-P-{index - 1:03d}" if plot_code else f"P-{index - 1:03d}"
-                tag = candidate[:80]
-                clean["tag"] = tag
-            if not tag:
-                raise ValueError("Tag/kode pohon tidak dapat ditentukan")
+            if not clean.get("tag"):
+                candidate_tag = fallback_no if (fallback_no and not fallback_no.isdigit()) else f"P-{index - 1:03d}"
+                suffix = 2
+                base_tag = candidate_tag
+                while candidate_tag in seen or candidate_tag in existing_tags:
+                    candidate_tag = f"{base_tag}-{suffix}"
+                    suffix += 1
+                clean["tag"] = candidate_tag
 
-            # Validate paired coordinates before grouping.
-            if (clean.get("longitude") is None) != (clean.get("latitude") is None):
-                raise ValueError("Koordinat pohon harus berisi longitude dan latitude sekaligus")
-            if (clean.get("x_m") is None) != (clean.get("y_m") is None):
-                raise ValueError("Posisi lokal pohon harus berisi x_m dan y_m sekaligus")
-            if (clean.get("plot_longitude") is None) != (clean.get("plot_latitude") is None):
-                raise ValueError("Koordinat GPS plot harus berisi plot_longitude dan plot_latitude sekaligus")
-            if (clean.get("plot_coordinate_x") is None) != (clean.get("plot_coordinate_y") is None):
-                raise ValueError("Koordinat X/Y plot harus diisi berpasangan")
-            if clean.get("plot_longitude") is not None and clean.get("plot_coordinate_x") is not None:
-                raise ValueError("Gunakan koordinat WGS84 plot atau koordinat CRS plot, jangan keduanya sekaligus")
+            clean.setdefault("species", "Belum teridentifikasi")
 
-            if clean.get("plot_longitude") is not None:
-                plot_lon = float(clean["plot_longitude"])
-                plot_lat = float(clean["plot_latitude"])
-                if not (-180 <= plot_lon <= 180 and -90 <= plot_lat <= 90):
-                    raise ValueError("Koordinat WGS84 plot berada di luar rentang longitude/latitude")
-                plot_crs = "EPSG:4326"
-                plot_x, plot_y = plot_lon, plot_lat
-            elif clean.get("plot_coordinate_x") is not None:
-                plot_crs = str(clean.get("plot_coordinate_crs") or "EPSG:4326").upper()
-                plot_x, plot_y = float(clean["plot_coordinate_x"]), float(clean["plot_coordinate_y"])
-                plot_lon, plot_lat = to_wgs84(plot_crs, plot_x, plot_y)
-            else:
-                # If plots were created beforehand in the Fieldwork page, use
-                # their stored origin to convert imported local x/y offsets.
-                if existing_plot and existing_plot.longitude is not None and existing_plot.latitude is not None:
-                    plot_lon, plot_lat = existing_plot.longitude, existing_plot.latitude
-                    plot_crs = existing_plot.coordinate_crs or "EPSG:4326"
-                    plot_x, plot_y = existing_plot.coordinate_x, existing_plot.coordinate_y
-                else:
-                    plot_crs = str(clean.get("plot_coordinate_crs") or "EPSG:4326").upper()
-                    plot_x = plot_y = plot_lon = plot_lat = None
+            if carbon_extras:
+                extra_summary = ", ".join(f"{k}={v}" for k, v in carbon_extras.items())
+                clean["notes"] = f"{clean['notes']} | {extra_summary}" if clean.get("notes") else extra_summary
 
-            if existing_plot and existing_plot.longitude is not None and plot_lon is not None:
-                if abs(existing_plot.longitude - plot_lon) > 1e-7 or abs(existing_plot.latitude - plot_lat) > 1e-7:
-                    raise ValueError(f"Koordinat origin pada file berbeda dari plot {plot_code} yang sudah tersimpan. Koreksi koordinat plot terlebih dahulu atau samakan koordinat sumber.")
+            unknown = set(clean) - tree_fields - observation_fields
+            if unknown:
+                raise ValueError("Unrecognized columns: " + ", ".join(sorted(str(k) for k in unknown)))
 
-            if clean.get("longitude") is not None:
-                longitude, latitude = float(clean["longitude"]), float(clean["latitude"])
-                if not (-180 <= longitude <= 180 and -90 <= latitude <= 90):
-                    raise ValueError("Koordinat pohon harus WGS84. Ubah koordinat UTM menjadi longitude/latitude terlebih dahulu.")
-                if longitude == 0 and latitude == 0:
-                    raise ValueError("Koordinat pohon (0, 0) tidak dianggap sebagai lokasi valid")
-            elif plot_lon is not None and clean.get("x_m") is not None:
-                holder = type("PlotPosition", (), {
-                    "longitude": plot_lon, "latitude": plot_lat,
-                    "bearing_deg": plot_bearing if plot_bearing is not None else 90.0,
-                })()
-                longitude, latitude = tree_position(holder, float(clean["x_m"]), float(clean["y_m"]))
-            else:
-                # Multi-stem spreadsheets often fill the tree's position on
-                # only one of its stem rows. Resolve the shared tree position
-                # after rows with the same plot + tag have been grouped.
-                longitude = latitude = None
+            tree_data = TreeInput(site_id=site_id, survey_id=survey_id, **{key: value for key, value in clean.items() if key in tree_fields})
+            if tree_data.tag in seen:
+                raise ValueError(f"Duplicate tag {tree_data.tag} within this import")
+            seen.add(tree_data.tag)
+            if tree_data.tag in existing_tags:
+                raise ValueError(f"Tag {tree_data.tag} already exists; use observation correction for existing trees")
 
-            dbh = _number(clean.get("dbh_cm"), "dbh_cm")
-            circumference = _number(clean.get("circumference_cm"), "circumference_cm")
-            if circumference is not None:
-                if circumference <= 0 or circumference > 3200:
-                    raise ValueError("Keliling batang harus lebih besar dari 0 dan maksimal 3200 cm")
-                derived_dbh = circumference / math.pi
-                if dbh is not None and abs(derived_dbh - dbh) > 1:
-                    raise ValueError(f"DBH {dbh:g} cm tidak sesuai dengan keliling {circumference:g} cm (K/π = {derived_dbh:g} cm)")
-                if dbh is None:
-                    dbh = derived_dbh
-            if dbh is not None and not (0 < dbh <= 1000):
-                raise ValueError("DBH harus lebih besar dari 0 dan maksimal 1000 cm")
-
-            if clean.get("x_m") is not None and not (0 <= float(clean["x_m"]) <= 1000 and 0 <= float(clean["y_m"]) <= 1000):
-                raise ValueError("Posisi lokal x_m/y_m harus berada pada rentang 0 sampai 1000 meter")
-            clean["longitude"], clean["latitude"] = longitude, latitude
-            clean["tag"] = tag
-            clean["species"] = str(clean.get("species") or "").strip()
-            clean["_dbh_resolved"] = dbh
-            clean["_circumference"] = circumference
-            clean["_plot_position"] = {
-                "code": plot_code,
-                "longitude": plot_lon,
-                "latitude": plot_lat,
-                "coordinate_crs": plot_crs,
-                "coordinate_x": plot_x,
-                "coordinate_y": plot_y,
-                "bearing_deg": plot_bearing,
-            } if plot_code else None
-            key = (plot_code.casefold(), tag.casefold())
-            grouped.setdefault(key, []).append({"row": index, "data": clean})
-            groups_by_tag.setdefault(tag.casefold(), set()).add(plot_code.casefold())
-        except (ValidationError, ValueError, TypeError) as error:
-            errors.append({"row": index, "tag": str(raw.get("tag", "")), "message": str(error)[:2000]})
-
-    # A site-level tree tag is unique. Repeated tags in one plot are stems;
-    # the same tag in different plots is ambiguous and must be corrected.
-    for (_, tag_key), items in grouped.items():
-        plots_for_tag = groups_by_tag.get(tag_key, set())
-        if len(plots_for_tag) > 1:
-            for item in items:
-                errors.append({"row": item["row"], "tag": item["data"]["tag"], "message": "Tag yang sama ditemukan pada beberapa plot. Berikan kode pohon unik untuk setiap plot; baris berulang dalam satu plot akan digabung sebagai beberapa batang."})
-
-    rows = []
-    plot_metadata: dict[str, dict] = {}
-    for (plot_key, tag_key), items in grouped.items():
-        try:
-            first = items[0]["data"]
-            plot_code = first.get("plot") or ""
-            if tag_key in existing_tags:
-                raise ValueError(f"Tag {first['tag']} sudah ada di situs; gunakan koreksi pengamatan untuk pohon yang sudah terdaftar")
-            # Shared tree-level attributes may be entered once and left blank
-            # on its other stem rows. Merge non-empty values, but reject real
-            # conflicts instead of silently selecting one measurement.
-            shared_fields = ("condition", "observed_at", "height_m", "longitude", "latitude", "x_m", "y_m", "measurement_method", "missing_reason")
-            for field in shared_fields:
-                values = [item["data"].get(field) for item in items if item["data"].get(field) not in (None, "")]
-                distinct = {str(value) for value in values}
-                if len(distinct) > 1:
-                    raise ValueError(f"Nilai {field} untuk satu pohon berbeda antarbatang")
-                if values:
-                    first[field] = values[0]
-
-            species_values = {
-                str(item["data"].get("species") or "").strip()
-                for item in items if str(item["data"].get("species") or "").strip()
-            }
-            if len(species_values) > 1:
-                raise ValueError("Nama spesies untuk satu pohon berbeda antarbatang. Samakan spesies sebelum menyimpan.")
-            resolved_species = next(iter(species_values), "Belum teridentifikasi")
-            first["species"] = resolved_species
-
-            if len(items) > 1 and any(item["data"].get("_dbh_resolved") is None for item in items):
-                raise ValueError("Setiap baris yang merepresentasikan batang harus memiliki DBH atau keliling batang. Lengkapi diameter batang sebelum menyimpan.")
-
-            position_values = [
-                item["data"].get("_plot_position") for item in items
-                if item["data"].get("_plot_position") is not None
-            ]
-            origin_values = [position for position in position_values if position.get("longitude") is not None]
-            if position_values:
-                origin_reference = dict(origin_values[0] if origin_values else position_values[0])
-                for position in position_values:
-                    if origin_reference.get("longitude") is not None and position.get("longitude") is not None:
-                        if abs(float(position["longitude"]) - float(origin_reference["longitude"])) > 1e-7 or abs(float(position["latitude"]) - float(origin_reference["latitude"])) > 1e-7:
-                            raise ValueError("Koordinat origin plot berbeda antarbaris untuk kode plot yang sama")
-                    candidate_bearing = position.get("bearing_deg")
-                    reference_bearing = origin_reference.get("bearing_deg")
-                    if candidate_bearing is not None and reference_bearing is not None and abs(float(candidate_bearing) - float(reference_bearing)) > 0.01:
-                        raise ValueError("Arah sumbu origin plot berbeda antarbaris untuk kode plot yang sama")
-                    if reference_bearing is None and candidate_bearing is not None:
-                        origin_reference["bearing_deg"] = candidate_bearing
-                first["_plot_position"] = origin_reference
-            elif first.get("_plot_position") is None and plot_code:
-                first["_plot_position"] = None
-
-            if first.get("longitude") is None or first.get("latitude") is None:
-                plot_origin = first.get("_plot_position") or {}
-                if plot_origin.get("longitude") is not None and first.get("x_m") is not None and first.get("y_m") is not None:
-                    holder = type("PlotPosition", (), {
-                        "longitude": plot_origin["longitude"],
-                        "latitude": plot_origin["latitude"],
-                        "bearing_deg": float(plot_origin.get("bearing_deg") if plot_origin.get("bearing_deg") is not None else 90.0),
-                    })()
-                    first["longitude"], first["latitude"] = tree_position(holder, float(first["x_m"]), float(first["y_m"]))
-                else:
-                    raise ValueError("Lokasi pohon belum tersedia. Isi GPS pohon, atau GPS/origin plot bersama x_m dan y_m.")
-
-            stem_labels = [str(item["data"].get("stem_no") or "").strip().casefold() for item in items]
-            explicit_stem_labels = [label for label in stem_labels if label]
-            if len(explicit_stem_labels) != len(set(explicit_stem_labels)):
-                raise ValueError("Nomor batang yang sama tercatat lebih dari sekali pada satu pohon. Periksa duplikasi baris sumber.")
-
-            diameters = []
-            for stem_index, item in enumerate(items, start=1):
-                data = item["data"]
-                diameter = data.get("_dbh_resolved")
-                if diameter is not None:
-                    stem_label = str(data.get("stem_no") or f"Batang {stem_index}")
-                    diameters.append({"label": stem_label, "diameter_cm": round(float(diameter), 4)})
-
-            dbh_equivalent = math.sqrt(sum(branch["diameter_cm"] ** 2 for branch in diameters)) if diameters else None
-            has_branch_structure = len(items) > 1 or any(item["data"].get("stem_no") for item in items)
+            has_observation = bool(set(clean).intersection(observation_fields - {"notes"})) or bool(carbon_extras)
             observation_data = None
-            has_observation = any(
-                item["data"].get(field) not in (None, "")
-                for item in items
-                for field in ("_dbh_resolved", "height_m", "condition", "observed_at", "notes", "measurement_method", "missing_reason")
-            )
             if has_observation:
-                notes = list(dict.fromkeys(str(item["data"].get("notes", "")).strip() for item in items if item["data"].get("notes")))
-                observed = {
-                    "observed_at": first.get("observed_at") or default_date,
-                    "dbh_cm": round(dbh_equivalent, 4) if dbh_equivalent is not None else None,
-                    "branches": diameters if has_branch_structure else [],
-                    "height_m": first.get("height_m"),
-                    "condition": first.get("condition") or "unknown",
-                    "notes": " | ".join(notes),
-                    "measurement_method": first.get("measurement_method") or ("multi_stem_field_measurement" if has_branch_structure else "field_measurement"),
-                    "missing_reason": first.get("missing_reason") or "",
-                }
+                observed = {key: value for key, value in clean.items() if key in observation_fields}
+                if not observed.get("observed_at"):
+                    observed["observed_at"] = default_date
                 observation_data = ObservationInput(survey_id=survey_id, **observed).model_dump(mode="json")
 
-            plot_position = first.get("_plot_position")
-            if plot_code:
-                prior = plot_metadata.get(plot_key)
-                if prior and plot_position:
-                    if prior.get("longitude") is not None and plot_position.get("longitude") is not None:
-                        if abs(prior["longitude"] - plot_position["longitude"]) > 1e-7 or abs(prior["latitude"] - plot_position["latitude"]) > 1e-7:
-                            raise ValueError("Satu kode plot memiliki lebih dari satu koordinat origin")
-                    prior_bearing, candidate_bearing = prior.get("bearing_deg"), plot_position.get("bearing_deg")
-                    if prior_bearing is not None and candidate_bearing is not None and abs(float(prior_bearing) - float(candidate_bearing)) > 0.01:
-                        raise ValueError("Satu kode plot memiliki lebih dari satu arah sumbu")
-                    if prior.get("longitude") is None and plot_position.get("longitude") is not None:
-                        plot_metadata[plot_key] = dict(plot_position)
-                    elif prior.get("bearing_deg") is None and candidate_bearing is not None:
-                        prior["bearing_deg"] = candidate_bearing
-                elif prior is None:
-                    plot_metadata[plot_key] = plot_position or {"code": plot_code, "longitude": None, "latitude": None, "coordinate_crs": "EPSG:4326", "coordinate_x": None, "coordinate_y": None, "bearing_deg": None}
-
-            tree_clean = {key: first[key] for key in tree_fields if key in first}
-            tree_clean.update({"site_id": site_id, "tag": first["tag"], "plot": plot_code, "longitude": float(first["longitude"]), "latitude": float(first["latitude"])})
-            tree_data = TreeInput(**tree_clean).model_dump(mode="json")
-            local_x, local_y = first.get("x_m"), first.get("y_m")
-            plot_preview = {"code": plot_code, **(plot_position or {})} if plot_code else None
+            carbon_val = next((carbon_extras[k] for k in ("carbon_kg", "carbon", "karbon", "stok_karbon", "carbon_stock", "carbon_stock_kg") if isinstance(carbon_extras.get(k), (int, float))), None)
             rows.append({
-                "row": min(item["row"] for item in items), "source_rows": [item["row"] for item in items],
-                "tree": tree_data, "observation": observation_data, "plot": plot_preview,
-                "plot_position": {"x_m": local_x, "y_m": local_y}, "stems": diameters,
-                "stems_count": len(items),
+                "row": index,
+                "tree": tree_data.model_dump(mode="json"),
+                "observation": observation_data,
+                "carbon_kg": carbon_val,
             })
         except (ValidationError, ValueError, TypeError) as error:
-            for item in items:
-                errors.append({"row": item["row"], "tag": str(item["data"].get("tag", "")), "message": str(error)[:2000]})
-
-    # Consolidate plot origin metadata across all trees in each plot. This also
-    # catches conflicting origins before anything is committed.
-    rows_by_plot: dict[str, list[dict]] = {}
-    for row in rows:
-        if row.get("plot") and row["plot"].get("code"):
-            rows_by_plot.setdefault(row["plot"]["code"].casefold(), []).append(row)
-    for _, plot_rows in rows_by_plot.items():
-        with_origin = [row["plot"] for row in plot_rows if row["plot"].get("longitude") is not None]
-        reference = dict(with_origin[0] if with_origin else plot_rows[0]["plot"])
-        coordinate_conflict = any(
-            abs(float(item["longitude"]) - float(reference["longitude"])) > 1e-7
-            or abs(float(item["latitude"]) - float(reference["latitude"])) > 1e-7
-            for item in with_origin[1:]
-        ) if with_origin else False
-        candidate_bearings = [row["plot"].get("bearing_deg") for row in plot_rows if row["plot"].get("bearing_deg") is not None]
-        bearing_conflict = any(abs(float(value) - float(candidate_bearings[0])) > 0.01 for value in candidate_bearings[1:]) if candidate_bearings else False
-        if coordinate_conflict or bearing_conflict:
-            message = (
-                "Koordinat origin atau arah sumbu untuk satu kode plot berbeda antarbaris. "
-                "Samakan metadata plot sebelum menyimpan."
-            )
-            for row in plot_rows:
-                errors.append({"row": row["row"], "tag": row["tree"]["tag"], "message": message})
-        else:
-            if reference.get("bearing_deg") is None and candidate_bearings:
-                reference["bearing_deg"] = candidate_bearings[0]
-            for row in plot_rows:
-                row["plot"] = dict(reference)
-
-    # Include a clear note in the preview rather than interpreting old carbon
-    # columns as a computed output or saving them as authoritative estimates.
-    if carbon_columns_seen and rows:
-        rows[0]["import_note"] = "Kolom biomassa/AGB/karbon pada file sumber tidak dihitung atau disimpan sebagai hasil analisis. Gunakan halaman Analisis Karbon untuk menjalankan model yang dipilih."
-
-    source_name = source_filename or file.filename or "inventory.csv"
-    safe_source_name = Path(source_name.replace("\\", "/")).name[:240]
-    batch = ImportBatch(site_id=site_id, survey_id=survey_id, filename=safe_source_name, sha256=sha, rows=rows, errors=errors, created_by=user.id)
+            errors.append({"row": index, "tag": str(raw.get("tag", "")), "message": str(error)[:2000]})
+    batch = ImportBatch(site_id=site_id, survey_id=survey_id, filename=Path((file.filename or "inventory.csv").replace("\\", "/")).name[:240], sha256=sha, rows=rows, errors=errors, created_by=user.id)
     db.add(batch)
     db.commit()
     return import_summary(batch)
@@ -981,45 +792,11 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
         return {**batch.result, "already_committed": True}
     if batch.errors:
         raise HTTPException(422, "Resolve all preview errors and upload the corrected file before committing")
-
-    from .fieldwork import PLOT_DESIGN, PlotTreeRecord, SamplePlot
-
     tags = [row["tree"]["tag"] for row in batch.rows]
     duplicates = list(db.scalars(select(Tree.tag).where(Tree.site_id == batch.site_id, Tree.tag.in_(tags))))
     if duplicates:
         raise HTTPException(409, {"message": "Some tree tags were added after preview. Upload a revised file.", "tags": duplicates})
-
-    plot_codes = {row["plot"]["code"] for row in batch.rows if row.get("plot") and row["plot"].get("code")}
-    plots = {plot.code: plot for plot in db.scalars(select(SamplePlot).where(SamplePlot.survey_id == batch.survey_id, SamplePlot.code.in_(plot_codes)))} if plot_codes else {}
-    for code in sorted(plot_codes):
-        source_plot = next(row["plot"] for row in batch.rows if row.get("plot") and row["plot"]["code"] == code)
-        if code in plots:
-            existing_plot = plots[code]
-            if existing_plot.longitude is None and source_plot.get("longitude") is not None:
-                existing_plot.coordinate_crs = source_plot.get("coordinate_crs") or "EPSG:4326"
-                existing_plot.coordinate_x = source_plot.get("coordinate_x")
-                existing_plot.coordinate_y = source_plot.get("coordinate_y")
-                existing_plot.longitude = source_plot.get("longitude")
-                existing_plot.latitude = source_plot.get("latitude")
-                existing_plot.bearing_deg = source_plot.get("bearing_deg") if source_plot.get("bearing_deg") is not None else existing_plot.bearing_deg
-                existing_plot.revision += 1
-                audit(db, user, batch.site_id, "plot.corrected", after=serialize(existing_plot), reason=f"Plot origin imported in batch {batch.id}")
-            continue
-        plot = SamplePlot(
-            site_id=batch.site_id, survey_id=batch.survey_id, code=code, name=code,
-            status="in_progress", coordinate_crs=source_plot.get("coordinate_crs") or "EPSG:4326",
-            coordinate_x=source_plot.get("coordinate_x"), coordinate_y=source_plot.get("coordinate_y"),
-            longitude=source_plot.get("longitude"), latitude=source_plot.get("latitude"),
-            bearing_deg=source_plot.get("bearing_deg") if source_plot.get("bearing_deg") is not None else 90.0,
-            design=dict(PLOT_DESIGN), created_by=user.id,
-        )
-        db.add(plot)
-        db.flush()
-        plots[code] = plot
-        audit(db, user, batch.site_id, "plot.created", after=serialize(plot), reason=f"Inventory import {batch.id}")
-
-    next_rows: dict[str, int] = {}
-    tree_ids, plot_record_ids = [], []
+    tree_ids = []
     observation_count = 0
     for item in batch.rows:
         values = {key: value for key, value in item["tree"].items() if key != "survey_id"}
@@ -1028,43 +805,12 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
         db.flush()
         tree_ids.append(tree.id)
         geometry_revision(db, tree, batch.survey_id, user, f"Inventory import {batch.id}", values)
-        observation = None
-        if item.get("observation"):
-            observation = Observation(tree_id=tree.id, observer_id=user.id, **item["observation"])
-            db.add(observation)
-            db.flush()
+        if item["observation"]:
+            db.add(Observation(tree_id=tree.id, observer_id=user.id, **item["observation"]))
             observation_count += 1
-        plot_info = item.get("plot") or {}
-        plot_code = plot_info.get("code")
-        if plot_code and plot_code in plots:
-            plot = plots[plot_code]
-            next_no = next_rows.get(plot.id)
-            if next_no is None:
-                next_no = (db.scalar(select(func.max(PlotTreeRecord.row_no)).where(PlotTreeRecord.plot_id == plot.id)) or 0) + 1
-            next_rows[plot.id] = next_no + 1
-            position = item.get("plot_position") or {}
-            stems = item.get("stems") or []
-            circumference = stems[0].get("circumference_cm") if len(stems) == 1 else None
-            record = PlotTreeRecord(
-                plot_id=plot.id, tree_id=tree.id, created_tree=True, row_no=next_no,
-                x_m=position.get("x_m"), y_m=position.get("y_m"), circumference_cm=circumference,
-                height_method="range_finder" if item.get("observation") and item["observation"].get("height_m") is not None else "not_measured",
-                created_by=user.id,
-            )
-            db.add(record)
-            db.flush()
-            plot_record_ids.append(record.id)
-            if plot.status == "planned":
-                plot.status = "in_progress"
-            audit(db, user, batch.site_id, "plot_tree.recorded", after={**serialize(record), "observation_id": observation.id if observation else None}, reason=f"Inventory import {batch.id}", tree_id=tree.id)
         audit(db, user, batch.site_id, "tree.imported", after=serialize(tree), reason=f"Import {batch.id}", tree_id=tree.id)
-
     batch.status, batch.committed_at = "committed", now()
-    batch.result = {
-        "id": batch.id, "trees_created": len(tree_ids), "observations_created": observation_count,
-        "plots_created_or_linked": len(plot_codes), "plot_records_created": len(plot_record_ids),
-        "tree_ids": tree_ids, "plot_record_ids": plot_record_ids,
-    }
+    batch.result = {"id": batch.id, "trees_created": len(tree_ids), "observations_created": observation_count, "tree_ids": tree_ids}
     audit(db, user, batch.site_id, "import.committed", after=batch.result)
     db.commit()
     return {**batch.result, "already_committed": False}
@@ -1074,131 +820,6 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
 def imports(site_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
     ensure_site_access(db, user, site_id)
     return [import_summary(row) for row in db.scalars(select(ImportBatch).where(ImportBatch.site_id == site_id).order_by(ImportBatch.created_at.desc()))]
-
-
-@router.delete("/imports/{batch_id}")
-def delete_import(batch_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
-    """Delete one import batch and only the inventory records created by that batch.
-
-    Preview batches are removed without touching inventory. For committed batches,
-    the stored tree_ids are the ownership boundary; we never infer ownership from
-    tags because tags may have been edited after import.
-    """
-    batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
-    if not batch:
-        raise HTTPException(404, "Riwayat impor tidak ditemukan")
-    ensure_site_access(db, user, batch.site_id)
-
-    tree_ids = []
-    if batch.status == "committed":
-        result = batch.result or {}
-        tree_ids = list(dict.fromkeys(str(value) for value in (result.get("tree_ids") or []) if value))
-        if not tree_ids:
-            raise HTTPException(
-                409,
-                "Batch impor ini berstatus tersimpan, tetapi tidak memiliki daftar ID pohon. Data tidak dihapus agar pohon lain tidak ikut terhapus.",
-            )
-
-        # Only delete trees that still belong to the same site. Missing IDs are
-        # tolerated so a partially cleaned batch can still be removed safely.
-        trees_to_delete = list(db.scalars(
-            select(Tree).where(Tree.id.in_(tree_ids), Tree.site_id == batch.site_id).with_for_update()
-        ))
-        actual_tree_ids = [tree.id for tree in trees_to_delete]
-
-        if actual_tree_ids:
-            # Carbon estimates are retained as scientific records and may be
-            # referenced by approved baselines/reports. Refuse destructive cleanup
-            # once carbon analysis has been run for these trees.
-            from .carbon_models import CarbonEstimate
-            estimate_count = db.scalar(
-                select(func.count(CarbonEstimate.id)).where(CarbonEstimate.tree_id.in_(actual_tree_ids))
-            ) or 0
-            if estimate_count:
-                raise HTTPException(
-                    409,
-                    "Sebagian pohon dari batch ini sudah memiliki hasil Analisis Karbon. Hapus batch dibatalkan agar hasil dan riwayat ilmiah tidak rusak.",
-                )
-
-            from .fieldwork import PlotTreeRecord
-            db.query(PlotTreeRecord).filter(PlotTreeRecord.tree_id.in_(actual_tree_ids)).delete(synchronize_session=False)
-
-            # Attachments have files outside the database. Save paths for cleanup
-            # after the transaction commits successfully.
-            attachment_rows = list(db.scalars(
-                select(Attachment).where(Attachment.tree_id.in_(actual_tree_ids))
-            ))
-            attachment_paths = [row.stored_path for row in attachment_rows]
-            for attachment in attachment_rows:
-                db.delete(attachment)
-
-            # Observation corrections form a self-referencing chain. Delete newest
-            # revisions first so each successor is removed before its predecessor.
-            observation_rows = list(db.scalars(
-                select(Observation)
-                .where(Observation.tree_id.in_(actual_tree_ids))
-                .order_by(Observation.revision.desc(), Observation.created_at.desc())
-            ))
-            # Break the self-referencing correction links first. This is safe
-            # because the whole observation chain is being removed as one batch.
-            for observation in observation_rows:
-                if observation.supersedes_id is not None:
-                    observation.supersedes_id = None
-            db.flush()
-            for observation in observation_rows:
-                db.delete(observation)
-            db.flush()
-
-            db.query(TreeGeometryRevision).filter(
-                TreeGeometryRevision.tree_id.in_(actual_tree_ids)
-            ).delete(synchronize_session=False)
-
-            # Preserve audit history, but detach its optional tree foreign key.
-            for event in db.scalars(select(AuditEvent).where(AuditEvent.tree_id.in_(actual_tree_ids))):
-                event.tree_id = None
-
-            for tree in trees_to_delete:
-                db.delete(tree)
-            db.flush()
-        else:
-            attachment_paths = []
-
-    else:
-        attachment_paths = []
-
-    before = {
-        "batch_id": batch.id,
-        "filename": batch.filename,
-        "status": batch.status,
-        "tree_ids": tree_ids,
-    }
-    deleted_count = len(actual_tree_ids) if batch.status == "committed" else 0
-    db.delete(batch)
-    audit(
-        db, user, batch.site_id, "import.deleted",
-        before=before,
-        after={"trees_deleted": deleted_count},
-        reason="Penghapusan batch impor melalui pengelolaan riwayat impor",
-    )
-    db.commit()
-
-    # Filesystem cleanup is deliberately post-commit; never delete a file when
-    # the database transaction rolls back.
-    for relative_path in attachment_paths:
-        try:
-            target = (ASSET_DIR / relative_path).resolve()
-            if target.is_relative_to(ASSET_DIR) and target.is_file():
-                target.unlink()
-        except OSError:
-            pass
-
-    return {
-        "ok": True,
-        "batch_id": batch_id,
-        "trees_deleted": deleted_count,
-        "observations_deleted": len(observation_rows) if batch.status == "committed" and actual_tree_ids else 0,
-        "attachments_deleted": len(attachment_paths),
-    }
 
 
 def safe_csv_cell(value):

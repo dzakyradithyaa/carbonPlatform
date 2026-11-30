@@ -24,6 +24,7 @@ import { useLiteMode } from "../utils/netProfile";
 import { GRID_LEGEND } from "../utils/branchCarbon";
 import {
   buildPlotInventory,
+  groupTreesByIdentity,
   normalizePlotCode,
   plotMapCenter,
   treeCoordinatesAreSharedPlotPoint,
@@ -956,7 +957,6 @@ export default function TreeMap(props: Props) {
     if (!ready || !map) return;
 
     const allTrees = props.allTrees || props.trees;
-    const carbonMax = Math.max(1, ...Object.values(props.carbonValues || {}));
     const visibleIds = new Set(props.trees.map((tree) => tree.id));
     const treesByPlot = new Map<string, Tree[]>();
     for (const tree of allTrees) {
@@ -969,25 +969,57 @@ export default function TreeMap(props: Props) {
 
     const plotAverages = plotInventory.map((plot) => {
       const group = treesByPlot.get(normalizePlotCode(plot.code)) || [];
-      const values = group
-        .map((tree) => props.carbonValues?.[tree.id])
-        .filter(
-          (value): value is number => value != null && Number.isFinite(value)
+      const logicalGroups = groupTreesByIdentity(group);
+      // Beberapa record seperti P2 (1) dan P2 (2) adalah batang dari satu
+      // pohon. Karbon batang dijumlahkan dahulu, baru dirata-ratakan per pohon.
+      const treeCarbon = logicalGroups.map((logicalTree) => {
+        const values = logicalTree.trees.map(
+          (tree) => props.carbonValues?.[tree.id]
         );
+        const complete =
+          values.length > 0 &&
+          values.every(
+            (value) => value != null && Number.isFinite(Number(value))
+          );
+        return complete
+          ? values.reduce<number>((sum, value) => sum + Number(value), 0)
+          : null;
+      });
+      const measuredValues = treeCarbon.filter(
+        (value): value is number => value != null && Number.isFinite(value)
+      );
       return {
         plot,
         group,
-        avg: values.length
-          ? values.reduce((sum, value) => sum + value, 0) / values.length
+        logicalGroups,
+        avg: measuredValues.length
+          ? measuredValues.reduce((sum, value) => sum + value, 0) /
+            measuredValues.length
           : null,
-        total: values.reduce((sum, value) => sum + value, 0),
-        measured: values.length,
+        total: measuredValues.reduce((sum, value) => sum + value, 0),
+        measured: measuredValues.length,
       };
     });
     const maxAvg = Math.max(0, ...plotAverages.map((item) => item.avg ?? 0));
+    const carbonMax = Math.max(
+      1,
+      ...plotAverages.flatMap((item) =>
+        item.logicalGroups.map((logicalTree) => {
+          const values = logicalTree.trees.map(
+            (tree) => props.carbonValues?.[tree.id]
+          );
+          return values.length &&
+            values.every(
+              (value) => value != null && Number.isFinite(Number(value))
+            )
+            ? values.reduce<number>((sum, value) => sum + Number(value), 0)
+            : 0;
+        })
+      )
+    );
 
     const plotFeatures = plotAverages
-      .map(({ plot, group, avg, total, measured }) => {
+      .map(({ plot, group, logicalGroups, avg, total, measured }) => {
         const polygon = plotPolygon(plot);
         if (!polygon) return null;
         return {
@@ -1001,7 +1033,7 @@ export default function TreeMap(props: Props) {
             average_carbon: avg,
             total_carbon: measured ? total : null,
             measured_trees: measured,
-            trees: group.length,
+            trees: logicalGroups.length,
             stems: plot.summary?.stems ?? 0,
             selected: String(plot.id) === String(props.selectedPlotId || ""),
             has_carbon: avg != null,
@@ -1043,35 +1075,46 @@ export default function TreeMap(props: Props) {
       const plot = plotByCode.get(normalizePlotCode(plotCode));
       const plotCenter = plot ? plotMapCenter(plot) : null;
       const hasPlotCenter = !!plotCenter;
-      const sorted = [...group].sort((a, b) =>
-        a.tag.localeCompare(b.tag, "id")
-      );
-      const sharedPlotGps = treeCoordinatesAreSharedPlotPoint(sorted);
-      sorted.forEach((tree, index) => {
-        if (!visibleIds.has(tree.id)) return;
+      const sorted = groupTreesByIdentity(group);
+      const sharedPlotGps = treeCoordinatesAreSharedPlotPoint(group);
+      sorted.forEach((logicalTree, index) => {
+        const visibleMembers = logicalTree.trees.filter((member) =>
+          visibleIds.has(member.id)
+        );
+        if (!visibleMembers.length) return;
+        const tree =
+          logicalTree.trees.find((member) => member.id === props.selectedId) ||
+          visibleMembers[0];
         let position: [number, number] | null = null;
         let positionSource = "visual_only";
-        const hasTreeGps =
-          tree.longitude != null &&
-          tree.latitude != null &&
-          Number.isFinite(tree.longitude) &&
-          Number.isFinite(tree.latitude);
-        if (hasTreeGps && !sharedPlotGps) {
-          position = [tree.longitude as number, tree.latitude as number];
+        const gpsMember = logicalTree.trees.find(
+          (member) =>
+            member.longitude != null &&
+            member.latitude != null &&
+            Number.isFinite(member.longitude) &&
+            Number.isFinite(member.latitude)
+        );
+        const hasTreeGps = !!gpsMember;
+        if (hasTreeGps && !sharedPlotGps && gpsMember) {
+          position = [
+            gpsMember.longitude as number,
+            gpsMember.latitude as number,
+          ];
           positionSource = "recorded";
         } else if (hasPlotCenter) {
           position = visualTreePosition(
             plotCenter as [number, number],
             index,
             sorted.length,
-            `${plotCode}:${tree.tag}`
+            `${plotCode}:${logicalTree.tag}`
           );
-        } else if (hasTreeGps) {
-          position = [tree.longitude as number, tree.latitude as number];
+        } else if (hasTreeGps && gpsMember) {
+          position = [
+            gpsMember.longitude as number,
+            gpsMember.latitude as number,
+          ];
           positionSource = "recorded";
         }
-        // Callback forEach harus memakai return (bukan continue). Selain itu,
-        // guard ini memastikan position sudah berupa tuple koordinat non-null.
         if (position === null) return;
 
         const condition =
@@ -1080,33 +1123,53 @@ export default function TreeMap(props: Props) {
             : tree.condition || tree.observation?.condition || "unknown";
         let color =
           condition === "unknown" ? "#4f8a55" : colors[condition] || "#4f8a55";
+        const stemCarbonValues = logicalTree.trees.map(
+          (member) => props.carbonValues?.[member.id]
+        );
+        const treeCarbon =
+          stemCarbonValues.length &&
+          stemCarbonValues.every(
+            (value) => value != null && Number.isFinite(Number(value))
+          )
+            ? stemCarbonValues.reduce<number>(
+                (sum, value) => sum + Number(value),
+                0
+              )
+            : null;
         if (props.colorMode === "carbon") {
-          const value = props.carbonValues?.[tree.id];
           color =
-            value == null
+            treeCarbon == null
               ? "#939ca2"
-              : value / carbonMax > 0.66
+              : treeCarbon / carbonMax > 0.66
               ? "#205641"
-              : value / carbonMax > 0.33
+              : treeCarbon / carbonMax > 0.33
               ? "#629575"
               : "#a3bea1";
         }
-        const selected = tree.id === props.selectedId;
+        const selected = logicalTree.trees.some(
+          (member) => member.id === props.selectedId
+        );
         const plotId = plot?.id ? String(plot.id) : "";
-        const heightValue = Number(tree.observation?.height_m);
-        const treeHeight =
-          Number.isFinite(heightValue) && heightValue > 0
-            ? Math.max(2, Math.min(22, heightValue))
-            : 4.5;
+        const heights = logicalTree.trees
+          .map((member) => Number(member.observation?.height_m))
+          .filter((height) => Number.isFinite(height) && height > 0);
+        const treeHeight = heights.length
+          ? Math.max(2, Math.min(22, Math.max(...heights)))
+          : 4.5;
+        const dbhValues = logicalTree.trees
+          .map((member) => Number(member.observation?.dbh_cm))
+          .filter((dbh) => Number.isFinite(dbh) && dbh > 0);
+        const equivalentDbh = dbhValues.length
+          ? Math.sqrt(dbhValues.reduce((sum, dbh) => sum + dbh ** 2, 0))
+          : null;
         const canopyBase = Math.max(1.15, Math.min(2.1, treeHeight * 0.34));
-        const dbhValue = Number(tree.observation?.dbh_cm);
         const canopyRadius =
-          Number.isFinite(dbhValue) && dbhValue > 0
-            ? Math.max(0.48, Math.min(1.15, 0.42 + dbhValue * 0.018))
+          equivalentDbh != null
+            ? Math.max(0.48, Math.min(1.25, 0.42 + equivalentDbh * 0.018))
             : 0.68;
         const properties = {
           id: tree.id,
-          tag: tree.tag,
+          tag: logicalTree.tag,
           plot_id: plotId,
           plot_code: plotCode,
           position_source: positionSource,
@@ -1118,16 +1181,48 @@ export default function TreeMap(props: Props) {
           geometry: { type: "Point", coordinates: position },
           properties,
         });
-        trunkFeatures.push({
-          type: "Feature",
-          geometry: {
-            type: "Polygon",
-            coordinates: [circlePolygon(position, 0.14, `${tree.id}:trunk`)],
-          },
-          properties: { ...properties, height_m: canopyBase },
+
+        // Model hanya satu tajuk per pohon. Batang-batang yang diimpor dengan
+        // akhiran (1), (2), dst. tetap dirender sebagai beberapa batang kecil
+        // yang berdekatan di bawah tajuk yang sama.
+        const stemMembers = logicalTree.trees.flatMap((member) => {
+          const count = Math.max(
+            1,
+            member.observation?.branches?.length || member.branches?.length || 1
+          );
+          return Array.from({ length: count }, (_, stemIndex) => ({
+            member,
+            stemIndex,
+            count,
+          }));
         });
+        stemMembers.forEach(({ member, stemIndex }, stemPositionIndex) => {
+          const angle =
+            (2 * Math.PI * stemPositionIndex) / Math.max(1, stemMembers.length);
+          const offset = stemMembers.length > 1 ? 0.16 : 0;
+          const stemPosition: [number, number] = [
+            position![0] +
+              (Math.cos(angle) * offset) /
+                (111320 * Math.cos((position![1] * Math.PI) / 180)),
+            position![1] + (Math.sin(angle) * offset) / 110574,
+          ];
+          trunkFeatures.push({
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                circlePolygon(
+                  stemPosition,
+                  0.105,
+                  `${member.id}:stem:${stemIndex}`
+                ),
+              ],
+            },
+            properties: { ...properties, height_m: canopyBase },
+          });
+        });
+
         const crownSpan = Math.max(0.8, treeHeight - canopyBase);
-        // Dua lapis tajuk memberi siluet pohon yang lebih natural daripada silinder tunggal.
         canopyFeatures.push({
           type: "Feature",
           geometry: {
