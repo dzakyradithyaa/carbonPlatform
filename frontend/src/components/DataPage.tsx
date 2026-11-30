@@ -215,6 +215,7 @@ export default function DataPage({
   const isMobile = useIsCompact(768);
   const [dialog, setDialog] = useState("");
   const [layers, setLayers] = useState<any[]>([]);
+  const [layersLoading, setLayersLoading] = useState(false);
   const [imports, setImports] = useState<any[]>([]);
   const [carbonEstimates, setCarbonEstimates] = useState<any[]>([]);
   const [currentTrees, setCurrentTrees] = useState<any[]>([]);
@@ -232,10 +233,70 @@ export default function DataPage({
   const canEdit = user.role !== "viewer";
 
   useEffect(() => {
+    let active = true;
     setError("");
-    api<any[]>(`/layers?${query({ site_id: site.id })}`)
-      .then(setLayers)
-      .catch((e) => setError(e.message));
+    setLayers([]);
+    setLayersLoading(Boolean(survey));
+
+    // Layer yang didaftarkan manual berada di tabel DatasetLayer, sedangkan
+    // GeoTIFF hasil unggahan disimpan sebagai aset per survei di modul LiDAR.
+    // Ambil keduanya agar halaman Sumber Data menampilkan sumber yang sama
+    // dengan yang tersedia pada halaman Peta.
+    if (survey) {
+      Promise.all([
+        api<any[]>(
+          `/layers?${query({ site_id: site.id, survey_id: survey.id })}`
+        ),
+        api<any>(
+          `/surveys/${encodeURIComponent(survey.id)}/multispectral`
+        ).catch(() => null),
+      ])
+        .then(([registeredLayers, raster]) => {
+          if (!active) return;
+          const merged = [
+            ...(Array.isArray(registeredLayers) ? registeredLayers : []),
+          ];
+          const tileUrl = raster?.tile_url || raster?.url || raster?.tiles?.[0];
+          if (raster?.available || tileUrl) {
+            merged.unshift({
+              id: `survey-multispectral:${survey.id}`,
+              site_id: site.id,
+              survey_id: survey.id,
+              name: raster.name || "GeoTIFF multispektral",
+              kind: raster.composite || "multispectral",
+              crs: raster.crs || "—",
+              tile_url: tileUrl || "",
+              source_type: "GeoTIFF",
+              is_native_raster: true,
+            });
+          }
+          // Hindari duplikasi jika sumber yang sama juga pernah didaftarkan
+          // sebagai DatasetLayer.
+          const seen = new Set<string>();
+          setLayers(
+            merged.filter((layer) => {
+              if (layer.survey_id !== survey.id) return false;
+              const key = String(
+                layer.id || layer.tile_url || layer.name || ""
+              );
+              if (!key || seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            })
+          );
+        })
+        .catch((e) => {
+          if (active)
+            setError(e.message || "Gagal memuat lapisan untuk survei aktif.");
+        })
+        .finally(() => {
+          if (active) setLayersLoading(false);
+        });
+    } else {
+      setLayers([]);
+      setLayersLoading(false);
+    }
+
     if (canEdit) {
       api<any[]>(`/imports?site_id=${site.id}`)
         .then(setImports)
@@ -254,6 +315,10 @@ export default function DataPage({
       setCarbonEstimates([]);
       setCurrentTrees([]);
     }
+
+    return () => {
+      active = false;
+    };
   }, [site.id, survey?.id, refresh, canEdit]);
 
   const saved = () => {
@@ -769,7 +834,13 @@ export default function DataPage({
             )}
           </div>
 
-          {layers.length ? (
+          {layersLoading ? (
+            <div
+              style={{ padding: "14px 4px", color: "#68717a", fontSize: 12 }}
+            >
+              Memuat lapisan untuk {survey?.name || "survei aktif"}…
+            </div>
+          ) : layers.length ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {layers.map((l) => (
                 <div
@@ -812,8 +883,9 @@ export default function DataPage({
                       {l.name}
                     </strong>
                     <small style={{ fontSize: 11, color: "#68717a" }}>
-                      {l.kind} ·{" "}
-                      {surveys.find((s) => s.id === l.survey_id)?.name}
+                      {l.source_type || l.kind || "Layer"} ·{" "}
+                      {l.crs || "CRS belum dicatat"} ·{" "}
+                      {survey?.name || "Survei aktif"}
                     </small>
                   </div>
                   <Badge value="ready" />
@@ -821,9 +893,16 @@ export default function DataPage({
               ))}
             </div>
           ) : (
-            <Empty title="Belum ada lapisan peta">
-              Hubungkan tile orthomosaic, tinggi kanopi, atau citra
-              multispektral.
+            <Empty
+              title={
+                survey
+                  ? "Belum ada lapisan pada survei ini"
+                  : "Pilih survei terlebih dahulu"
+              }
+            >
+              {survey
+                ? "GeoTIFF yang sudah diunggah dan layer yang didaftarkan untuk survei aktif akan muncul di sini."
+                : "Pilih kampanye survei untuk melihat lapisan peta yang terhubung."}
             </Empty>
           )}
         </section>

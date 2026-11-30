@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Crosshair,
   PanelRight,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -46,7 +47,7 @@ export type MsLayer = {
 
 /** Kunci unik layer (dipakai MapPage dan panel ini). */
 export const layerKey = (layer: MsLayer): string =>
-  String(layer.name || layer.tile_url || layer.id || "");
+  String(layer.id || layer.tile_url || layer.name || "");
 
 type Props = {
   site: Site;
@@ -572,7 +573,11 @@ export default function MapRightPanel(p: Props) {
   });
   const [openDetail, setOpenDetail] = useState(true);
   const [openLayers, setOpenLayers] = useState(false);
+  const [layerSearch, setLayerSearch] = useState("");
   const [openScans, setOpenScans] = useState(false);
+  useEffect(() => {
+    setLayerSearch("");
+  }, [p.survey?.id]);
   const [headHover, headBind] = useHover();
   const { lite, override, setOverride } = useLiteMode();
 
@@ -650,6 +655,17 @@ export default function MapRightPanel(p: Props) {
   ]);
 
   const activeLayer = p.msLayers.find((l) => layerKey(l) === p.activeLayerKey);
+  const filteredMsLayers = useMemo(() => {
+    const term = layerSearch.trim().toLocaleLowerCase("id-ID");
+    if (!term) return p.msLayers;
+    return p.msLayers.filter((layer) =>
+      [layer.name, layer.composite, layer.kind, layer.crs, layer.notes]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase("id-ID")
+        .includes(term)
+    );
+  }, [p.msLayers, layerSearch]);
   const dataCount = p.msLayers.length + p.scans.length;
 
   return (
@@ -1000,146 +1016,203 @@ export default function MapRightPanel(p: Props) {
           >
             {!hasLayers ? (
               <InfoCard>
-                Belum ada layer multispektral. Unggah lewat{" "}
+                Belum ada layer multispektral untuk pemantauan ini. Unggah lewat{" "}
                 <strong style={{ color: P.text }}>Impor data → GeoTIFF</strong>.
               </InfoCard>
             ) : (
-              <div style={card}>
-                {p.msLayers.map((layer, i) => {
-                  const key = layerKey(layer);
-                  return (
-                    <ListRow
-                      key={key}
-                      divider={i > 0}
-                      active={key === p.activeLayerKey}
-                      title={layer.name || "Layer GeoTIFF"}
-                      meta={`${String(layer.composite || "rgb").toUpperCase()}${
-                        layer.crs ? ` · ${layer.crs}` : ""
-                      }`}
-                      hint="Klik untuk menampilkan dan mengarahkan peta ke layer ini"
-                      onSelect={() => p.onSelectLayer(key)}
-                      trailing={
-                        p.canEdit ? (
-                          <RowDelete
-                            label={layer.name || "layer"}
-                            onConfirm={() => p.onDeleteLayer(layer)}
-                          />
-                        ) : undefined
-                      }
-                    />
-                  );
-                })}
+              <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                <label
+                  style={{
+                    height: 32,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 7,
+                    padding: "0 9px",
+                    border: `1px solid ${P.border}`,
+                    borderRadius: RADIUS.control,
+                    background: P.surface,
+                    color: P.text2,
+                  }}
+                >
+                  <Search size={13.5} />
+                  <input
+                    value={layerSearch}
+                    onChange={(event) => setLayerSearch(event.target.value)}
+                    placeholder="Cari layer berdasarkan nama atau jenis..."
+                    aria-label="Cari layer multispektral"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: 0,
+                      outline: 0,
+                      background: "transparent",
+                      color: P.text,
+                      font: "inherit",
+                      fontSize: 11.5,
+                    }}
+                  />
+                  {layerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLayerSearch("")}
+                      aria-label="Hapus pencarian layer"
+                      style={{
+                        border: 0,
+                        background: "transparent",
+                        color: P.text2,
+                        cursor: "pointer",
+                        padding: 2,
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </label>
+                <div style={card}>
+                  {filteredMsLayers.length ? (
+                    filteredMsLayers.map((layer, i) => {
+                      const key = layerKey(layer);
+                      return (
+                        <ListRow
+                          key={key}
+                          divider={i > 0}
+                          active={key === p.activeLayerKey}
+                          title={layer.name || "Layer GeoTIFF"}
+                          meta={`${String(
+                            layer.composite || "rgb"
+                          ).toUpperCase()}${
+                            layer.crs ? ` · ${layer.crs}` : ""
+                          }`}
+                          hint="Klik untuk menampilkan dan mengarahkan peta ke layer ini"
+                          onSelect={() => p.onSelectLayer(key)}
+                          trailing={
+                            p.canEdit ? (
+                              <RowDelete
+                                label={layer.name || "layer"}
+                                onConfirm={() => p.onDeleteLayer(layer)}
+                              />
+                            ) : undefined
+                          }
+                        />
+                      );
+                    })
+                  ) : (
+                    <InfoCard>
+                      Tidak ada layer yang cocok dengan pencarian.
+                    </InfoCard>
+                  )}
 
-                {activeLayer && (
+                  {activeLayer && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        padding: 10,
+                        background: P.canvas,
+                        borderTop: `1px solid ${P.hairline}`,
+                      }}
+                    >
+                      <ControlRow label="Tampilkan layer">
+                        <Switch
+                          checked={p.showLayer}
+                          onChange={p.onToggleLayer}
+                          label="Tampilkan layer"
+                        />
+                      </ControlRow>
+
+                      <div>
+                        <ControlRow
+                          label="Opasitas"
+                          value={`${Math.round(p.opacity * 100)}%`}
+                        />
+                        <input
+                          type="range"
+                          min={0.15}
+                          max={1}
+                          step={0.05}
+                          value={p.opacity}
+                          disabled={!p.showLayer}
+                          onChange={(e) => p.onOpacity(Number(e.target.value))}
+                          title="Opasitas layer"
+                          aria-label="Opasitas layer"
+                          style={{
+                            width: "100%",
+                            height: 14,
+                            margin: "6px 0 0",
+                            accentColor: P.accent,
+                            cursor: p.showLayer ? "pointer" : "not-allowed",
+                          }}
+                        />
+                      </div>
+
+                      {Array.isArray(activeLayer.bounds) && (
+                        <Btn
+                          variant="secondary"
+                          full
+                          onClick={() => p.onSelectLayer(p.activeLayerKey)}
+                        >
+                          <Crosshair size={13} strokeWidth={1.85} />
+                          Arahkan peta ke layer
+                        </Btn>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Mode hemat data */}
                   <div
                     style={{
                       display: "flex",
-                      flexDirection: "column",
-                      gap: 10,
+                      alignItems: "flex-start",
+                      gap: 12,
                       padding: 10,
-                      background: P.canvas,
                       borderTop: `1px solid ${P.hairline}`,
                     }}
                   >
-                    <ControlRow label="Tampilkan layer">
-                      <Switch
-                        checked={p.showLayer}
-                        onChange={p.onToggleLayer}
-                        label="Tampilkan layer"
-                      />
-                    </ControlRow>
-
-                    <div>
-                      <ControlRow
-                        label="Opasitas"
-                        value={`${Math.round(p.opacity * 100)}%`}
-                      />
-                      <input
-                        type="range"
-                        min={0.15}
-                        max={1}
-                        step={0.05}
-                        value={p.opacity}
-                        disabled={!p.showLayer}
-                        onChange={(e) => p.onOpacity(Number(e.target.value))}
-                        title="Opasitas layer"
-                        aria-label="Opasitas layer"
-                        style={{
-                          width: "100%",
-                          height: 14,
-                          margin: "6px 0 0",
-                          accentColor: P.accent,
-                          cursor: p.showLayer ? "pointer" : "not-allowed",
-                        }}
-                      />
-                    </div>
-
-                    {Array.isArray(activeLayer.bounds) && (
-                      <Btn
-                        variant="secondary"
-                        full
-                        onClick={() => p.onSelectLayer(p.activeLayerKey)}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{ fontSize: 12, fontWeight: 600, color: P.text }}
                       >
-                        <Crosshair size={13} strokeWidth={1.85} />
-                        Arahkan peta ke layer
-                      </Btn>
-                    )}
-                  </div>
-                )}
-
-                {/* Mode hemat data */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 12,
-                    padding: 10,
-                    borderTop: `1px solid ${P.hairline}`,
-                  }}
-                >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{ fontSize: 12, fontWeight: 600, color: P.text }}
-                    >
-                      Mode hemat data
+                        Mode hemat data
+                      </div>
+                      <div
+                        style={{
+                          marginTop: 2,
+                          fontSize: 11,
+                          lineHeight: 1.45,
+                          color: P.text2,
+                        }}
+                      >
+                        Layer tidak dimuat otomatis dan resolusi dibatasi.{" "}
+                        {override === "auto" ? (
+                          "Aktif otomatis saat sinyal lemah."
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setOverride("auto")}
+                            style={{
+                              padding: 0,
+                              border: 0,
+                              background: "transparent",
+                              color: P.accent,
+                              fontFamily: "inherit",
+                              fontSize: "inherit",
+                              fontWeight: 600,
+                              textDecoration: "underline",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Kembali otomatis
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div
-                      style={{
-                        marginTop: 2,
-                        fontSize: 11,
-                        lineHeight: 1.45,
-                        color: P.text2,
-                      }}
-                    >
-                      Layer tidak dimuat otomatis dan resolusi dibatasi.{" "}
-                      {override === "auto" ? (
-                        "Aktif otomatis saat sinyal lemah."
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setOverride("auto")}
-                          style={{
-                            padding: 0,
-                            border: 0,
-                            background: "transparent",
-                            color: P.accent,
-                            fontFamily: "inherit",
-                            fontSize: "inherit",
-                            fontWeight: 600,
-                            textDecoration: "underline",
-                            cursor: "pointer",
-                          }}
-                        >
-                          Kembali otomatis
-                        </button>
-                      )}
-                    </div>
+                    <Switch
+                      checked={lite}
+                      onChange={(next) => setOverride(next ? "on" : "off")}
+                      label="Mode hemat data"
+                    />
                   </div>
-                  <Switch
-                    checked={lite}
-                    onChange={(next) => setOverride(next ? "on" : "off")}
-                    label="Mode hemat data"
-                  />
                 </div>
               </div>
             )}

@@ -551,6 +551,28 @@ def add_layer(data: LayerInput, user: User = Depends(require_editor), db: Sessio
     return serialize(layer)
 
 
+@router.delete("/layers/{layer_id}")
+def delete_layer(layer_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    """Delete one registered raster layer without affecting other surveys."""
+    layer = db.get(DatasetLayer, layer_id)
+    if layer is None:
+        raise HTTPException(404, "Layer tidak ditemukan.")
+    ensure_site_access(db, user, layer.site_id)
+    before = serialize(layer)
+    db.delete(layer)
+    audit(
+        db,
+        user,
+        layer.site_id,
+        "layer.deleted",
+        before=before,
+        after={"deleted": True, "survey_id": layer.survey_id},
+        reason="Layer raster dihapus dari pemantauan terkait.",
+    )
+    db.commit()
+    return {"ok": True, "deleted": layer_id, "survey_id": before["survey_id"]}
+
+
 CSV_HEADER_ALIASES = {
     "tag": "tag",
     "kode_pohon": "tag",

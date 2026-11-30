@@ -135,7 +135,7 @@ function getAuthHeaders(): Record<string, string> {
 // ⚠️ SESUAIKAN dengan route DELETE di backend Anda.
 const DELETE_ENDPOINTS = {
   multispectral: (surveyId: string, layer: any) =>
-    layer?.id
+    layer?.id && !String(layer.id).startsWith("survey-multispectral:")
       ? `/api/layers/${encodeURIComponent(layer.id)}`
       : `/api/surveys/${encodeURIComponent(surveyId)}/multispectral`,
   scan: (scan: any) => `/api/scans/${encodeURIComponent(scan.id)}`,
@@ -1296,6 +1296,7 @@ export default function MapPage(p: Props) {
   const [msLayerKey, setMsLayerKey] = useState("");
   const justImportedTiffRef = useRef(false);
   const msInitRef = useRef("");
+  const msSurveyRef = useRef("");
   const refreshRef = useRef(p.refresh);
   refreshRef.current = p.refresh;
 
@@ -1315,10 +1316,18 @@ export default function MapPage(p: Props) {
 
   useEffect(() => {
     const controller = new AbortController();
-    if (!p.surveyId) {
+
+    // Bersihkan raster hanya ketika survei benar-benar berganti. Refresh data
+    // pada survei yang sama tidak boleh mematikan overlay yang sedang aktif.
+    const surveyChanged = msSurveyRef.current !== p.surveyId;
+    if (surveyChanged) {
+      msSurveyRef.current = p.surveyId;
       setMultispectral(null);
-      return;
+      setMsLayerKey("");
+      setShowMultispectral(false);
     }
+
+    if (!p.surveyId) return () => controller.abort();
 
     fetch(`/api/surveys/${encodeURIComponent(p.surveyId)}/multispectral`, {
       credentials: "include",
@@ -1332,6 +1341,8 @@ export default function MapPage(p: Props) {
         if (res && (res.available || tileUrl)) {
           setMultispectral({
             ...res,
+            id: `survey-multispectral:${p.surveyId}`,
+            survey_id: p.surveyId,
             tile_url:
               tileUrl ||
               `/api/surveys/${encodeURIComponent(
@@ -1353,9 +1364,7 @@ export default function MapPage(p: Props) {
           // Fallback jika backend menyimpan GeoTIFF sebagai layer umum.
           // Prioritaskan orthophoto/RGB agar foto udara tetap menjadi dasar peta.
           const rasterLayers = p.layers.filter(
-            (l) =>
-              (l.survey_id === p.surveyId || !l.survey_id) &&
-              Boolean(l.tile_url)
+            (l) => l.survey_id === p.surveyId && Boolean(l.tile_url)
           );
           const fallbackLayer =
             rasterLayers.find(isOrthophotoLayer) || rasterLayers[0];
@@ -1385,7 +1394,7 @@ export default function MapPage(p: Props) {
     const list: any[] = [];
     const seen = new Set<string>();
     const add = (layer: any) => {
-      if (!layer?.tile_url) return;
+      if (!layer?.tile_url || layer.survey_id !== p.surveyId) return;
       const key = layerKey(layer);
       if (!key || seen.has(key)) return;
       seen.add(key);
@@ -1394,7 +1403,7 @@ export default function MapPage(p: Props) {
     add(multispectral);
     p.layers.forEach(add);
     return list;
-  }, [multispectral, p.layers]);
+  }, [multispectral, p.layers, p.surveyId]);
 
   const activeMs =
     msLayers.find((layer) => layerKey(layer) === msLayerKey) ||
