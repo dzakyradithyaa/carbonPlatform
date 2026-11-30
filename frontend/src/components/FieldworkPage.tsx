@@ -89,14 +89,9 @@ export default function FieldworkPage({
   useEffect(() => {
     if (!survey) {
       setData(null);
-      setPlotId("");
       return;
     }
     let active = true;
-    // Clear the previous survey immediately so its plots never flash while
-    // the newly selected survey is loading.
-    setData(null);
-    setPlotId("");
     setLoading(true);
     setError("");
     api(`/fieldwork/surveys/${survey.id}`)
@@ -160,10 +155,10 @@ export default function FieldworkPage({
         <div>
           <span className="eyebrow">PROTOKOL SURVEI LAPANGAN</span>
           <h1>Protokol lapangan</h1>
-          <p>
+          <p className="fieldwork-intro-meta">
             {protocol
               ? `${protocol.name} · ${period}`
-              : "Titik sampel, tally sheet AGB, dan sampel SOC dalam satu alur kerja."}
+              : "Kelola titik sampel, pengukuran pohon, dan sampel tanah."}
           </p>
         </div>
         {survey && (
@@ -197,45 +192,6 @@ export default function FieldworkPage({
           </div>
         )}
       </div>
-      {survey && (
-        <section
-          className="fieldwork-purpose"
-          aria-label="Tujuan protokol lapangan"
-        >
-          <div className="fieldwork-purpose-heading">
-            <strong>Untuk apa halaman ini?</strong>
-            <span>Rencana dan catatan pelaksanaan pengukuran lapangan</span>
-          </div>
-          <div className="fieldwork-purpose-steps">
-            <div>
-              <b>01</b>
-              <span>
-                <strong>Rencanakan titik</strong>
-                <small>Lokasi, jadwal, dan desain plot sampel</small>
-              </span>
-            </div>
-            <div>
-              <b>02</b>
-              <span>
-                <strong>Catat pengukuran</strong>
-                <small>Inventaris pohon (AGB) dan sampel tanah (SOC)</small>
-              </span>
-            </div>
-            <div>
-              <b>03</b>
-              <span>
-                <strong>Tinjau kelengkapan</strong>
-                <small>Status, validasi, dan ekspor data lapangan</small>
-              </span>
-            </div>
-          </div>
-          <p>
-            Halaman ini mengelola proses pengumpulan data. Perhitungan karbon
-            dan hasil analisis dilakukan pada halaman{" "}
-            <strong>Analisis Karbon</strong>.
-          </p>
-        </section>
-      )}
       <ErrorNote message={error} />
       {!survey ? (
         <section className="surface">
@@ -286,11 +242,8 @@ export default function FieldworkPage({
                 <div className="grow">
                   <h3>Terapkan {template.name}</h3>
                   <p>
-                    Membuat 7 titik sampel terjadwal (Hari 2: T1–T2, Hari 3:
-                    T3–T5, Hari 4: T6–T7) dengan koordinat UTM 49S, desain plot
-                    bersarang 20 × 20 m / 20 × 50 m, susunan tim, jadwal
-                    kegiatan, dan daftar peralatan. Semua isian tetap dapat
-                    diubah.
+                    Buat titik sampel beserta jadwal, tim, dan daftar peralatan
+                    dari templat. Seluruh isian dapat disesuaikan.
                   </p>
                 </div>
                 <div className="button-group">

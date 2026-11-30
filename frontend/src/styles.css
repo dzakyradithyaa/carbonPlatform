@@ -6489,3 +6489,188 @@ pre {
     justify-content: center;
   }
 }
+
+/* Protokol lapangan — tampilan ringkas dengan kontras yang lebih tegas */
+.fieldwork-page .page-intro {
+  align-items: flex-end;
+  margin-bottom: 20px;
+}
+.fieldwork-page .page-intro h1 {
+  color: #202923;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.65px;
+}
+.fieldwork-page .page-intro .eyebrow {
+  color: #1e5631;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+}
+.fieldwork-page .page-intro .fieldwork-intro-meta {
+  color: #56645a;
+  font-size: 12.5px;
+  margin-top: 5px;
+}
+.fieldwork-page .stats-grid {
+  gap: 11px;
+  margin-bottom: 18px;
+}
+.fieldwork-page .stat-card {
+  border: 1px solid #dce5de;
+  border-radius: 9px;
+  padding: 14px 16px 13px;
+  box-shadow: 0 2px 8px rgba(25, 55, 35, 0.045);
+}
+.fieldwork-page .stat-title {
+  color: #43564a;
+  font-size: 12px;
+  font-weight: 650;
+}
+.fieldwork-page .stat-title > svg {
+  color: #1e5631;
+}
+.fieldwork-page .stat-card > strong {
+  color: #1e5631;
+  font-size: 27px;
+  margin: 9px 0 6px;
+}
+.fieldwork-page .stat-card > strong > small,
+.fieldwork-page .stat-card > span {
+  color: #5f6e63;
+}
+.fieldwork-page .stat-progress {
+  background: #e4ece6;
+  height: 5px;
+}
+.fieldwork-page .stat-progress > i {
+  background: #25804b;
+}
+.fieldwork-page .content-tabs {
+  gap: 5px;
+  border-bottom: 1px solid #dce5de;
+  margin: 0 0 16px;
+}
+.fieldwork-page .content-tabs button {
+  color: #526157;
+  font-weight: 600;
+  padding: 10px 13px;
+  border-bottom: 2px solid transparent;
+}
+.fieldwork-page .content-tabs button.active {
+  color: #174b2c;
+  border-bottom-color: #1e5631;
+  background: #f0f6f1;
+}
+.fieldwork-page .content-tabs button > span {
+  color: #fff;
+  background: #1e5631;
+}
+.fieldwork-page .template-callout {
+  background: #f2f7f3;
+  border: 1px solid #cbdccf;
+  border-left: 4px solid #1e5631;
+  border-radius: 9px;
+  padding: 14px 16px;
+  gap: 13px;
+  margin-bottom: 17px;
+}
+.fieldwork-page .template-callout .soft-icon {
+  background: #dcebe0;
+  color: #1e5631;
+}
+.fieldwork-page .template-callout h3 {
+  color: #1d3927;
+  font-size: 14px;
+}
+.fieldwork-page .template-callout p {
+  color: #52645a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.fieldwork-page .plot-list {
+  border: 1px solid #dce5de;
+  border-radius: 9px;
+  padding: 5px 10px 12px;
+}
+.fieldwork-page .plot-list .panel-section-label {
+  color: #53675a;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+}
+.fieldwork-page .plot-list-item {
+  border-radius: 7px;
+  padding: 10px 9px;
+}
+.fieldwork-page .plot-list-item:hover {
+  background: #f1f6f2;
+}
+.fieldwork-page .plot-list-item.active {
+  background: #e8f2eb;
+  border-color: #b9d2c0;
+  box-shadow: inset 3px 0 0 #1e5631;
+}
+.fieldwork-page .plot-list-item strong {
+  color: #203c2a;
+  font-weight: 650;
+}
+.fieldwork-page .plot-list-item small {
+  color: #59695e;
+}
+.fieldwork-page .surface {
+  border-color: #dce5de;
+}
+
+/* Rolling kata kedua pada judul navbar: jeda 2 detik sebelum bergulir */
+.navbar-title-roll {
+  display: inline-block;
+  height: 1.15em;
+  line-height: 1.15em;
+  overflow: hidden;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+.navbar-title-roll-track {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22em;
+  animation: navbar-title-roll-up 3s cubic-bezier(0.22, 0.72, 0.25, 1) infinite;
+  will-change: transform;
+}
+.navbar-title-roll-track > span {
+  display: block;
+  flex: 0 0 1.15em;
+  height: 1.15em;
+  line-height: 1.15em;
+}
+@keyframes navbar-title-roll-up {
+  /* Diam selama 2 detik, lalu bergulir ke atas dalam 1 detik */
+  0%,
+  66.66% {
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(calc(-1.15em - 0.22em));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .navbar-title-roll-track {
+    animation: none;
+  }
+}
+@media (max-width: 700px) {
+  .fieldwork-page .page-intro {
+    align-items: flex-start;
+  }
+  .fieldwork-page .page-intro h1 {
+    font-size: 22px;
+  }
+  .fieldwork-page .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fieldwork-page .stat-card {
+    padding: 12px;
+  }
+  .fieldwork-page .stat-card > strong {
+    font-size: 24px;
+  }
+}

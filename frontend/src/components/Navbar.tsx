@@ -585,6 +585,36 @@ const pageTitles: Record<string, string> = {
   settings: "KAWASAN & TIM",
 };
 
+function RollingPageTitle({ title }: { title: string }) {
+  const parts = title.split(/(\s+)/);
+  const wordIndexes = parts.reduce<number[]>((indexes, part, index) => {
+    if (/[A-Z0-9]/i.test(part)) indexes.push(index);
+    return indexes;
+  }, []);
+  const rollingIndex = wordIndexes.length > 1 ? wordIndexes[1] : -1;
+
+  return (
+    <>
+      {parts.map((part, index) =>
+        index === rollingIndex ? (
+          <span
+            className="navbar-title-roll"
+            key={`${index}-${part}`}
+            aria-label={part}
+          >
+            <span className="navbar-title-roll-track" aria-hidden="true">
+              <span>{part}</span>
+              <span>{part}</span>
+            </span>
+          </span>
+        ) : (
+          <span key={`${index}-${part}`}>{part}</span>
+        )
+      )}
+    </>
+  );
+}
+
 export default function Navbar(p: NavbarProps) {
   const isMobile = useIsCompact(900);
   const [refreshHover, setRefreshHover] = useState(false);
@@ -765,7 +795,7 @@ export default function Navbar(p: NavbarProps) {
             textOverflow: "ellipsis",
           }}
         >
-          {pageTitles[p.page] || "RUANG KERJA"}
+          {<RollingPageTitle title={pageTitles[p.page] || "RUANG KERJA"} />}
         </h1>
 
         <div
