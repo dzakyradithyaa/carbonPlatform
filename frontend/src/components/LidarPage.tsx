@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import type { Site, Survey, Scan, User, Tree } from "../types";
 import { formatNumber, formatDate } from "../types";
-import { api, post } from "../api";
+import { api, post, uploadWithProgress } from "../api";
 import { Empty, ErrorNote, Field, Modal } from "./UI";
 import PointCloudView from "./PointCloudView";
 import ProcessingStatus from "./ProcessingStatus";
@@ -34,7 +34,8 @@ import {
 const CARBON_BLACK = "#191919";
 const BORDER_GRAY = "#dfe3e7";
 const DIVIDER_GRAY = "#eceff2";
-const MAX_LIDAR_BYTES = 3 * 1024 * 1024 * 1024; // 3 GB
+const MAX_LIDAR_BYTES = 3 * 1024 * 1024 * 1024; // 3 GiB
+const ALLOWED_LIDAR_EXTENSIONS = [".las", ".laz", ".csv"];
 
 export default function LidarPage({
   site,
@@ -172,7 +173,6 @@ export default function LidarPage({
         fontFamily: t.font,
       }}
     >
-      {/* Kanvas 3D Satu Halaman Penuh */}
       <section
         aria-label="Ruang kerja point cloud LiDAR"
         style={{
@@ -234,7 +234,6 @@ export default function LidarPage({
           </div>
         )}
 
-        {/* Panel Floating Pustaka Pemindaian (Disamakan dengan Panel Map) */}
         <aside
           aria-label="Pustaka pemindaian LiDAR"
           style={{
@@ -254,7 +253,6 @@ export default function LidarPage({
             zIndex: 12,
           }}
         >
-          {/* Kepala Panel Floating */}
           <div
             style={{
               display: "flex",
@@ -307,7 +305,7 @@ export default function LidarPage({
                 <button
                   type="button"
                   onClick={() => setDialog("upload")}
-                  title="Impor pemindaian baru (maks. 3 GB)"
+                  title="Impor pemindaian baru (maks. 3 GiB)"
                   aria-label="Impor pemindaian baru"
                   style={{
                     width: 24,
@@ -360,7 +358,6 @@ export default function LidarPage({
             </div>
           </div>
 
-          {/* Isi Panel Floating */}
           {libraryExpanded && (
             <div
               style={{
@@ -371,7 +368,6 @@ export default function LidarPage({
                 overflow: "hidden",
               }}
             >
-              {/* Pencarian Scan */}
               {scans.length > 2 && (
                 <div
                   style={{
@@ -433,7 +429,6 @@ export default function LidarPage({
                 </div>
               )}
 
-              {/* Daftar Kartu Scan (Tanpa Garis Sisi Hijau) */}
               <div
                 style={{
                   flex: 1,
@@ -637,7 +632,7 @@ export default function LidarPage({
                   <div style={{ padding: "8px 4px" }}>
                     <Empty title="Belum ada pemindaian">
                       Gunakan tombol impor untuk menambahkan berkas LAS, LAZ,
-                      atau XYZ CSV (maks. 3 GB).
+                      atau CSV (maks. 3 GiB).
                     </Empty>
                   </div>
                 )}
@@ -656,7 +651,6 @@ export default function LidarPage({
                 )}
               </div>
 
-              {/* Kontrol Scan Aktif */}
               {scan && (
                 <div
                   style={{
@@ -872,7 +866,6 @@ export default function LidarPage({
         </aside>
       </section>
 
-      {/* Modal Unggah Pemindaian (Maks. 3 GB) */}
       {dialog === "upload" && survey && (
         <ScanUpload
           site={site}
@@ -886,7 +879,6 @@ export default function LidarPage({
         />
       )}
 
-      {/* Modal Catat Registrasi CloudCompare */}
       {dialog === "register" && scan && (
         <RegistrationModal
           scan={scan}
@@ -905,9 +897,14 @@ export default function LidarPage({
 
 function formatFileSize(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
   }
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+
+  return `${(bytes / 1024).toFixed(2)} KiB`;
 }
 
 function ScanUpload({
@@ -924,40 +921,76 @@ function ScanUpload({
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [state, setState] = useState("local");
-  const [crs, setCrs] = useState("EPSG:32749");
+  const [crs, setCrs] = useState("");
   const [units, setUnits] = useState("m");
   const [acquisition, setAcquisition] = useState("unknown");
   const [vertical, setVertical] = useState("unknown");
   const [device, setDevice] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
   function handleFileSelect(selected: File | null) {
     setError("");
-    if (selected && selected.size > MAX_LIDAR_BYTES) {
+    setUploadProgress(null);
+
+    if (!selected) {
+      setFile(null);
+      return;
+    }
+
+    const extension = selected.name
+      .slice(selected.name.lastIndexOf("."))
+      .toLowerCase();
+
+    if (!ALLOWED_LIDAR_EXTENSIONS.includes(extension)) {
+      setFile(null);
+      setError(
+        "Format berkas tidak didukung. Gunakan LAS, LAZ, atau CSV dengan kolom koordinat x, y, dan z."
+      );
+      return;
+    }
+
+    if (selected.size > MAX_LIDAR_BYTES) {
       setFile(null);
       setError(
         `Ukuran berkas (${formatFileSize(
           selected.size
-        )}) melebihi batas maksimal 3 GB (3.072 MB).`
+        )}) melebihi batas maksimal 3 GiB.`
       );
       return;
     }
+
     setFile(selected);
-    if (selected && !name) {
+
+    if (!name) {
       setName(selected.name.replace(/\.[^.]+$/, ""));
     }
   }
 
   async function save() {
-    if (!file) return;
+    if (!file || busy) return;
+
     if (file.size > MAX_LIDAR_BYTES) {
-      setError("Ukuran berkas melebihi batas maksimal 3 GB.");
+      setError("Ukuran berkas melebihi batas maksimal 3 GiB.");
       return;
     }
+
+    if (!name.trim()) {
+      setError("Nama pemindaian harus diisi.");
+      return;
+    }
+
+    if (state === "referenced" && !crs.trim()) {
+      setError("CRS proyeksi wajib diisi untuk koordinat tereferensi.");
+      return;
+    }
+
     setBusy(true);
     setError("");
-    const f = new FormData();
+    setUploadProgress(0);
+
+    const formData = new FormData();
     const acquiredAt =
       survey.acquired_at || new Date().toISOString().slice(0, 10);
 
@@ -972,14 +1005,23 @@ function ScanUpload({
       vertical_reference: vertical.trim() || "unknown",
       device: device.trim() || "unknown",
       acquired_at: acquiredAt,
-    }).forEach(([k, v]) => f.append(k, v));
-    f.append("file", file);
+    }).forEach(([key, value]) => formData.append(key, value));
+
+    formData.append("file", file);
 
     try {
-      await post("/scans", f);
+      await uploadWithProgress("/scans", formData, (loaded, total) => {
+        if (total && total > 0) {
+          setUploadProgress(Math.min(100, Math.round((loaded / total) * 100)));
+        } else {
+          setUploadProgress(null);
+        }
+      });
+
       onSaved();
     } catch (e: any) {
       setError(e.message || "Gagal mengunggah berkas pemindaian.");
+      setUploadProgress(null);
     } finally {
       setBusy(false);
     }
@@ -988,7 +1030,7 @@ function ScanUpload({
   return (
     <Modal
       title="Impor pemindaian LiDAR"
-      subtitle={`${site.name} · ${survey.name} · Maksimal 3 GB`}
+      subtitle={`${site.name} · ${survey.name} · Maksimal 3 GiB`}
       onClose={onClose}
     >
       <form
@@ -1002,13 +1044,16 @@ function ScanUpload({
           <strong>
             {file
               ? `${file.name} (${formatFileSize(file.size)})`
-              : "Pilih berkas LAS, LAZ, atau XYZ CSV (maks. 3 GB)"}
+              : "Pilih berkas LAS, LAZ, atau CSV (maks. 3 GiB)"}
           </strong>
-          <span>CSV: kolom x, y, z; red, green, blue opsional</span>
+          <span>
+            CSV wajib memiliki kolom x, y, dan z; RGB bersifat opsional.
+          </span>
           <input
             required
             type="file"
-            accept=".las,.laz,.csv,.xyz,.txt"
+            accept=".las,.laz,.csv"
+            disabled={busy}
             onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
           />
         </label>
@@ -1017,6 +1062,7 @@ function ScanUpload({
           <input
             required
             value={name}
+            disabled={busy}
             onChange={(e) => setName(e.target.value)}
             placeholder="Contoh: Blok Utara TLS 2026"
           />
@@ -1026,6 +1072,7 @@ function ScanUpload({
           <Field label="Jenis akuisisi">
             <select
               value={acquisition}
+              disabled={busy}
               onChange={(e) => setAcquisition(e.target.value)}
             >
               {[
@@ -1033,19 +1080,23 @@ function ScanUpload({
                 ["aerial", "UAV / udara"],
                 ["ground", "Terestrial (TLS)"],
                 ["mobile", "Handheld / mobile"],
-              ].map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
+              ].map(([key, value]) => (
+                <option key={key} value={key}>
+                  {value}
                 </option>
               ))}
             </select>
           </Field>
 
           <Field label="Satuan koordinat">
-            <select value={units} onChange={(e) => setUnits(e.target.value)}>
-              {["m", "cm", "mm", "ft", "us-ft"].map((v) => (
-                <option key={v} value={v}>
-                  {v}
+            <select
+              value={units}
+              disabled={busy}
+              onChange={(e) => setUnits(e.target.value)}
+            >
+              {["m", "cm", "mm", "ft", "us-ft"].map((value) => (
+                <option key={value} value={value}>
+                  {value}
                 </option>
               ))}
             </select>
@@ -1053,7 +1104,11 @@ function ScanUpload({
         </div>
 
         <Field label="Posisi pemindaian">
-          <select value={state} onChange={(e) => setState(e.target.value)}>
+          <select
+            value={state}
+            disabled={busy}
+            onChange={(e) => setState(e.target.value)}
+          >
             <option value="local">
               Koordinat lokal / belum direferensikan
             </option>
@@ -1066,8 +1121,9 @@ function ScanUpload({
             <input
               required
               value={crs}
+              disabled={busy}
               onChange={(e) => setCrs(e.target.value)}
-              placeholder="EPSG:32749"
+              placeholder="Contoh: EPSG:32749"
             />
           </Field>
         )}
@@ -1077,6 +1133,7 @@ function ScanUpload({
             <input
               required
               value={vertical}
+              disabled={busy}
               onChange={(e) => setVertical(e.target.value)}
               placeholder="Datum elevasi / unknown"
             />
@@ -1085,6 +1142,7 @@ function ScanUpload({
           <Field label="Perangkat">
             <input
               value={device}
+              disabled={busy}
               onChange={(e) => setDevice(e.target.value)}
               placeholder="Contoh: DJI Zenmuse L2 / Faro"
             />
@@ -1094,7 +1152,81 @@ function ScanUpload({
         {state === "local" && (
           <div className="info-note">
             Scan dapat langsung diperiksa dalam penampil 3D. Penempatan di peta
-            menunggu registrasi koordinat.
+            menunggu registrasi koordinat. Gunakan mode ini untuk berkas uji
+            dari lokasi lain yang belum direferensikan ke lokasi proyek.
+          </div>
+        )}
+
+        {busy && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              marginTop: 12,
+              padding: 12,
+              border: "1px solid #dfe3e7",
+              borderRadius: 8,
+              background: "#f8faf9",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+                marginBottom: 8,
+              }}
+            >
+              <strong style={{ fontSize: 12, color: "#26352b" }}>
+                {uploadProgress === 100
+                  ? "Berkas terkirim, menunggu pemrosesan server..."
+                  : "Sedang mengunggah berkas LiDAR..."}
+              </strong>
+
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: DARK_GREEN,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {uploadProgress === null ? "Mengirim" : `${uploadProgress}%`}
+              </span>
+            </div>
+
+            <div
+              style={{
+                height: 7,
+                overflow: "hidden",
+                borderRadius: 99,
+                background: "#e5e9e6",
+              }}
+            >
+              <div
+                style={{
+                  width: uploadProgress === null ? "5%" : `${uploadProgress}%`,
+                  height: "100%",
+                  borderRadius: 99,
+                  background: DARK_GREEN,
+                  transition: "width 0.2s ease",
+                }}
+              />
+            </div>
+
+            <p
+              style={{
+                margin: "8px 0 0",
+                fontSize: 10.5,
+                color: "#68736b",
+                lineHeight: 1.5,
+              }}
+            >
+              Jangan tutup halaman ini sampai server selesai menerima dan
+              memproses pemindaian. Progress menunjukkan pengiriman berkas,
+              bukan durasi pemrosesan backend.
+            </p>
           </div>
         )}
 
@@ -1110,7 +1242,11 @@ function ScanUpload({
             Batal
           </button>
           <button className="button primary" disabled={busy || !file}>
-            {busy ? "Mengunggah & memproses…" : "Impor pemindaian"}
+            {busy
+              ? uploadProgress === 100
+                ? "Memproses di server…"
+                : "Mengunggah…"
+              : "Impor pemindaian"}
           </button>
         </div>
       </form>
@@ -1148,19 +1284,25 @@ function RegistrationModal({
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
-    return lines.map((line, i) => {
-      const v = line.split(/[,\s]+/).map(Number);
-      if (v.length !== 6 || v.some((x) => !Number.isFinite(x))) {
+
+    return lines.map((line, index) => {
+      const values = line.split(/[,\s]+/).map(Number);
+
+      if (
+        values.length !== 6 ||
+        values.some((value) => !Number.isFinite(value))
+      ) {
         throw new Error(
           `Baris pasangan ke-${
-            i + 1
+            index + 1
           }: masukkan enam angka X Y Z referensiX referensiY referensiZ.`
         );
       }
+
       return {
-        label: `P${i + 1}`,
-        source: v.slice(0, 3),
-        target: v.slice(3, 6),
+        label: `P${index + 1}`,
+        source: values.slice(0, 3),
+        target: values.slice(3, 6),
       };
     });
   }
@@ -1168,16 +1310,22 @@ function RegistrationModal({
   async function save() {
     setError("");
     setBusy(true);
+
     try {
-      const m = matrix
+      const values = matrix
         .trim()
         .split(/[,\s]+/)
         .map(Number);
-      if (m.length !== 16 || m.some((x) => !Number.isFinite(x))) {
+
+      if (
+        values.length !== 16 ||
+        values.some((value) => !Number.isFinite(value))
+      ) {
         throw new Error("Matriks transformasi harus memuat 16 angka (4 × 4).");
       }
 
       const parsedControls = pairs(controls);
+
       if (parsedControls.length < 3) {
         throw new Error(
           "Masukkan minimal 3 pasangan titik kontrol untuk validasi registrasi."
@@ -1187,7 +1335,7 @@ function RegistrationModal({
       await post(`/scans/${scan.id}/registrations`, {
         expected_version: scan.registration_version || 0,
         target_crs: crs.trim(),
-        matrix: m,
+        matrix: values,
         already_applied: applied,
         source_frame: scan.crs || "original local metric frame",
         target_frame: crs.trim(),
@@ -1202,6 +1350,7 @@ function RegistrationModal({
         reason: reason.trim(),
         vertical_reference: "As documented in source scan",
       });
+
       onSaved();
     } catch (e: any) {
       setError(e.message || "Gagal menyimpan versi registrasi.");
@@ -1232,6 +1381,7 @@ function RegistrationModal({
               placeholder="EPSG:32749"
             />
           </Field>
+
           <Field label="Toleransi pemeriksaan (m)">
             <input
               type="number"
