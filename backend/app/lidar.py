@@ -201,6 +201,43 @@ def scan_detail(scan_id: str, db: Session = Depends(get_db), user=Depends(curren
     return serialize_scan(db, get_scan(db, user, scan_id))
 
 
+@router.delete("/scans/{scan_id}")
+def delete_scan(scan_id: str, db: Session = Depends(get_db), user=Depends(require_editor)):
+    """Delete one scan and all scan-scoped records/assets after access validation."""
+    scan = get_scan(db, user, scan_id)
+    scan_dir = (ASSET_DIR / "lidar" / scan.id).resolve()
+    asset_root = (ASSET_DIR / "lidar").resolve()
+    if not scan_dir.is_relative_to(asset_root):
+        raise HTTPException(400, "Lokasi aset scan tidak valid.")
+
+    before = {
+        "id": scan.id,
+        "name": scan.name,
+        "site_id": scan.site_id,
+        "survey_id": scan.survey_id,
+        "point_count": scan.point_count,
+    }
+    try:
+        db.query(ScanAnnotation).filter(ScanAnnotation.scan_id == scan.id).delete(synchronize_session=False)
+        db.query(TreeScanLink).filter(TreeScanLink.scan_id == scan.id).delete(synchronize_session=False)
+        db.query(Registration).filter(Registration.scan_id == scan.id).delete(synchronize_session=False)
+        db.delete(scan)
+        audit(db, user, scan.site_id, "lidar.scan.deleted", before=before,
+              after={"deleted": True}, reason="Scan LiDAR dihapus beserta aset dan data turunannya.")
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    # Physical assets are removed only after the database transaction succeeds.
+    if scan_dir.exists():
+        try:
+            shutil.rmtree(scan_dir)
+        except OSError as exc:
+            raise HTTPException(500, f"Data scan terhapus dari basis data, tetapi berkas aset gagal dibersihkan: {exc}") from exc
+    return {"ok": True, "deleted": True, "id": scan_id}
+
+
 def _finalize_scan_ingest(
     *,
     db: Session,
