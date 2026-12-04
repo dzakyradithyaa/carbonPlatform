@@ -17,6 +17,7 @@ import DataImportModal from "./components/DataImportModal";
 import CarbonPage from "./components/CarbonPage";
 import FieldworkPage from "./components/FieldworkPage";
 import SettingsPage from "./components/SettingsPage";
+import ForecastPage from "./components/ForecastPage";
 
 const LidarPage = lazy(() => import("./components/LidarPage"));
 const initial = new URLSearchParams(window.location.search);
@@ -493,6 +494,13 @@ export default function App() {
               onTreeSelect={openTree}
               notify={notify}
               reportsOnly={page === "reports"}
+            />
+          ) : page === "forecast" ? (
+            <ForecastPage
+              site={site}
+              selectedTreeId={selectedId}
+              onSelectTree={selectTree}
+              onOpenMap={openTree}
             />
           ) : (
             <SettingsPage
