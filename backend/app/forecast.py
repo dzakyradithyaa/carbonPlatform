@@ -8,7 +8,12 @@ regresi kuadrat terkecil (OLS) terhadap waktu:
 * ``exponential`` : ln DBH(t) = a + r·t       (laju pertumbuhan relatif tetap)
 
 Interval prediksi 95 % memakai distribusi t dengan derajat bebas n − 2, sehingga
-baru tersedia bila ada minimal tiga titik pengukuran. Karbon prakiraan dihitung
+baru tersedia bila ada minimal tiga titik pengukuran.
+
+Pohon yang baru punya satu tanggal pengukuran mendapat *prakiraan sementara*:
+DBH bertambah dengan laju rata-rata (cm/tahun), diambil dari rata-rata pohon lain
+di kawasan yang sama yang sudah diukur ulang, atau dari nilai referensi laju tumbuh
+Nyamplung yang dimasukkan peneliti. Hasil ini selalu diberi status "provisional". Karbon prakiraan dihitung
 dengan persamaan dari model karbon yang sudah disetujui (fungsi ``calculate``
 yang sama dengan modul analisis karbon). Hasilnya adalah ekstrapolasi statistik,
 bukan model pertumbuhan biologis yang tervalidasi.
@@ -33,6 +38,9 @@ from .models import Observation, Survey, Tree
 router = APIRouter(prefix="/api", tags=["forecast"])
 
 Method = Literal["linear", "exponential"]
+ProvisionalMode = Literal["auto", "site", "reference", "off"]
+# Mode "auto" memakai rata-rata kawasan bila sedikitnya sejumlah pohon ini sudah punya tren sendiri.
+MIN_SITE_TREES = 3
 
 METHODS = {
     "linear": {
@@ -172,8 +180,57 @@ def carbon_for(tree: Tree, dbh: float | None, last: dict, model: CarbonModel | N
     return (values["carbon_kg"] if values else None), reasons
 
 
+def provisional_tree(tree: Tree, measured: list[dict], targets: list[date], model: CarbonModel | None,
+                     provisional: dict, result: dict) -> dict:
+    """Prakiraan sementara untuk pohon dengan satu tanggal pengukuran.
+
+    DBH(t) = DBH terakhir + g · (t − tanggal pengukuran terakhir), dengan g = laju
+    pertambahan diameter rata-rata (cm/tahun) dari rata-rata kawasan atau dari nilai
+    referensi yang dimasukkan peneliti. Tidak ada interval prediksi karena tidak ada
+    sebaran pertumbuhan pohon itu sendiri.
+    """
+    last = measured[-1]
+    rate = provisional["rate"]
+    flags = [
+        f"Prakiraan sementara: pohon ini baru punya {len(measured)} pengukuran DBH, sehingga memakai laju "
+        f"rata-rata {rate:.2f}".replace(".", ",") + f" cm/tahun ({provisional['label']}).",
+        "Interval prediksi tidak tersedia untuk prakiraan sementara. Ganti dengan prakiraan dari tren pohon "
+        "sendiri setelah ada pengukuran ulang.",
+    ]
+    if rate < 0:
+        flags.append("Laju rata-rata bernilai negatif; periksa data pohon yang dipakai sebagai acuan.")
+    current_carbon, current_reasons = carbon_for(tree, last["dbh_cm"], last, model)
+    result.update(status="provisional", reasons=[])
+    result["fit"] = {
+        "provisional": True, "source": provisional["source"], "source_label": provisional["label"],
+        "n": len(measured), "r2": None, "residual_sd": None, "span_years": 0.0,
+        "dbh_growth_cm_per_year": rate, "relative_growth_pct_per_year": rate / last["dbh_cm"] * 100,
+        "interval_available": False, "site_trees": provisional.get("site_trees"),
+    }
+    result["current"] = {"date": last["date"].isoformat(), "dbh_cm": last["dbh_cm"], "carbon_kg": current_carbon}
+    carbon_notes: list[str] = list(current_reasons)
+    for target in targets:
+        years_ahead = (target - last["date"]).days / DAYS_PER_YEAR
+        dbh = last["dbh_cm"] + rate * years_ahead
+        dbh = dbh if dbh > 0 else None
+        carbon, reasons = carbon_for(tree, dbh, last, model)
+        carbon_notes.extend(reasons)
+        result["forecast"].append({
+            "date": target.isoformat(), "years_ahead": years_ahead, "dbh_cm": dbh, "dbh_low": None,
+            "dbh_high": None, "carbon_kg": carbon, "carbon_low": None, "carbon_high": None,
+        })
+    if any(p["dbh_cm"] is None for p in result["forecast"]):
+        flags.append("Sebagian prakiraan DBH tidak valid (≤ 0 cm) dan dikosongkan.")
+    if model is not None and model.family == "power_dbh_height" and last.get("height_m"):
+        flags.append(f"Tinggi diasumsikan tetap {last['height_m']} m karena model memakai tinggi.")
+    for note in dict.fromkeys(carbon_notes):
+        flags.append(f"Karbon: {note}")
+    result["flags"] = flags
+    return result
+
+
 def forecast_tree(tree: Tree, history: list[dict], method: str, targets: list[date],
-                  model: CarbonModel | None) -> dict:
+                  model: CarbonModel | None, provisional: dict | None = None) -> dict:
     measured = [h for h in history if h["dbh_cm"] is not None and math.isfinite(h["dbh_cm"]) and h["dbh_cm"] > 0]
     result = {
         "tree_id": tree.id, "tag": tree.tag, "plot": tree.plot, "species": tree.species,
@@ -185,8 +242,12 @@ def forecast_tree(tree: Tree, history: list[dict], method: str, targets: list[da
         result.update(status="excluded", reasons=["Pengukuran terakhir mencatat pohon mati; pertumbuhan tidak diprakirakan."])
         return result
     if len({h["date"] for h in measured}) < 2:
-        result.update(status="insufficient_history", reasons=[
-            f"Butuh minimal 2 pengukuran DBH yang disetujui pada tanggal berbeda (tersedia {len(measured)})."])
+        if provisional and provisional.get("rate") is not None and measured:
+            return provisional_tree(tree, measured, targets, model, provisional, result)
+        reason = f"Butuh minimal 2 pengukuran DBH yang disetujui pada tanggal berbeda (tersedia {len(measured)})."
+        if provisional and provisional.get("unavailable"):
+            reason += " " + provisional["unavailable"]
+        result.update(status="insufficient_history", reasons=[reason])
         return result
 
     origin = measured[0]["date"]
@@ -241,6 +302,35 @@ def forecast_tree(tree: Tree, history: list[dict], method: str, targets: list[da
     return result
 
 
+def choose_provisional_rate(mode: str, site_rate: float | None, site_trees: int,
+                            reference_rate: float | None) -> dict | None:
+    """Pilih laju rata-rata untuk prakiraan sementara.
+
+    ``auto``      : rata-rata kawasan bila sudah ada ≥ MIN_SITE_TREES pohon dengan tren sendiri,
+                    selain itu nilai referensi.
+    ``site``      : hanya rata-rata kawasan.
+    ``reference`` : hanya nilai referensi dari peneliti.
+    ``off``       : tanpa prakiraan sementara.
+    Mengembalikan None untuk ``off``; dict dengan ``rate`` None berarti sumber belum tersedia.
+    """
+    if mode == "off":
+        return None
+    site = ({"rate": site_rate, "source": "site", "site_trees": site_trees,
+             "label": f"rata-rata kawasan dari {site_trees} pohon yang sudah diukur ulang"}
+            if site_rate is not None else None)
+    reference = ({"rate": reference_rate, "source": "reference", "site_trees": site_trees,
+                  "label": "nilai referensi laju tumbuh Nyamplung yang dimasukkan peneliti"}
+                 if reference_rate is not None else None)
+    if mode == "site":
+        return site or {"rate": None, "unavailable": "Belum ada pohon yang diukur ulang untuk menghitung rata-rata kawasan."}
+    if mode == "reference":
+        return reference or {"rate": None, "unavailable": "Masukkan laju referensi (cm/tahun) untuk prakiraan sementara."}
+    if site and site_trees >= MIN_SITE_TREES:
+        return site
+    return reference or site or {"rate": None, "unavailable":
+                                 "Belum ada pohon yang diukur ulang dan belum ada laju referensi."}
+
+
 @router.get("/forecast/methods")
 def forecast_methods(user=Depends(current_user)):
     return {"methods": [{"id": key, **value} for key, value in METHODS.items()], "disclaimer": DISCLAIMER}
@@ -254,6 +344,8 @@ def forecast_trees(
     step_years: int = Query(1, ge=1, le=10),
     model_id: str | None = None,
     tree_id: str | None = None,
+    provisional: ProvisionalMode = "auto",
+    reference_growth_cm_per_year: float | None = Query(None, gt=0, le=10),
     db: Session = Depends(get_db),
     user=Depends(current_user),
 ):
@@ -267,21 +359,38 @@ def forecast_trees(
     if reference and (not targets or targets[-1] != add_years(reference, horizon_years)):
         targets.append(add_years(reference, horizon_years))
 
-    selected = [t for t in trees if tree_id is None or t.id == tree_id]
-    if tree_id and not selected:
+    if tree_id and not any(t.id == tree_id for t in trees):
         raise HTTPException(404, "Pohon tidak ditemukan pada kawasan ini.")
-    rows = [forecast_tree(tree, histories[tree.id], method, targets, model) for tree in selected]
+
+    # Tahap 1: tren dari pengukuran tiap pohon. Rata-rata kawasan selalu dihitung dari
+    # semua pohon, juga ketika hanya satu pohon yang diminta.
+    rows = [forecast_tree(tree, histories[tree.id], method, targets, model) for tree in trees]
+    site_rates = [r["fit"]["dbh_growth_cm_per_year"] for r in rows
+                  if r["status"] == "ok" and r["fit"] and math.isfinite(r["fit"]["dbh_growth_cm_per_year"])]
+    site_rate = sum(site_rates) / len(site_rates) if site_rates else None
+
+    # Tahap 2: prakiraan sementara untuk pohon yang baru punya satu tanggal pengukuran.
+    chosen = choose_provisional_rate(provisional, site_rate, len(site_rates), reference_growth_cm_per_year)
+    if chosen is not None:
+        rows = [forecast_tree(tree, histories[tree.id], method, targets, model, chosen)
+                if row["status"] == "insufficient_history" else row
+                for tree, row in zip(trees, rows)]
+    if tree_id:
+        rows = [r for r in rows if r["tree_id"] == tree_id]
 
     # Total kawasan hanya menjumlahkan pohon yang karbonnya tersedia di semua titik waktu,
     # supaya kurva total tidak naik-turun karena jumlah pohon berubah.
-    complete = [r for r in rows if r["status"] == "ok" and r["current"] and r["current"]["carbon_kg"] is not None
+    complete = [r for r in rows if r["status"] in {"ok", "provisional"} and r["current"]
+                and r["current"]["carbon_kg"] is not None
                 and r["forecast"] and all(p["carbon_kg"] is not None for p in r["forecast"])]
     summary = {
         "trees_total": len(rows),
         "trees_forecast": sum(r["status"] == "ok" for r in rows),
+        "trees_provisional": sum(r["status"] == "provisional" for r in rows),
         "trees_insufficient": sum(r["status"] == "insufficient_history" for r in rows),
         "trees_excluded": sum(r["status"] == "excluded" for r in rows),
         "trees_in_carbon_total": len(complete),
+        "trees_provisional_in_total": sum(r["status"] == "provisional" for r in complete),
         "carbon_current_kg": sum(r["current"]["carbon_kg"] for r in complete) if complete else None,
         "carbon_series": [{"date": target.isoformat(),
                            "carbon_kg": sum(r["forecast"][i]["carbon_kg"] for r in complete)}
@@ -295,4 +404,15 @@ def forecast_trees(
         "model": None if model is None else {"id": model.id, "name": model.name, "version": model.version,
                                              "family": model.family, "is_demo": model.is_demo},
         "disclaimer": DISCLAIMER, "summary": summary, "trees": rows,
+        "provisional": {
+            "mode": provisional,
+            "source": chosen["source"] if chosen and chosen.get("rate") is not None else None,
+            "rate_cm_per_year": chosen["rate"] if chosen else None,
+            "label": chosen["label"] if chosen and chosen.get("rate") is not None else None,
+            "unavailable": chosen.get("unavailable") if chosen else None,
+            "site_rate_cm_per_year": site_rate,
+            "site_trees": len(site_rates),
+            "reference_rate_cm_per_year": reference_growth_cm_per_year,
+            "min_site_trees_for_auto": MIN_SITE_TREES,
+        },
     }

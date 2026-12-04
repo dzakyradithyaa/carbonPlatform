@@ -45,7 +45,7 @@ type TreeForecast = {
   tag: string;
   plot: string;
   species: string;
-  status: "ok" | "insufficient_history" | "excluded";
+  status: "ok" | "provisional" | "insufficient_history" | "excluded";
   reasons: string[];
   flags: string[];
   history: HistoryPoint[];
@@ -57,6 +57,10 @@ type TreeForecast = {
     dbh_growth_cm_per_year: number;
     relative_growth_pct_per_year: number;
     interval_available: boolean;
+    provisional?: boolean;
+    source?: "site" | "reference";
+    source_label?: string;
+    site_trees?: number | null;
   };
   current: null | { date: string; dbh_cm: number; carbon_kg: number | null };
   forecast: ForecastPoint[];
@@ -72,6 +76,8 @@ type ForecastResponse = {
   summary: {
     trees_total: number;
     trees_forecast: number;
+    trees_provisional: number;
+    trees_provisional_in_total: number;
     trees_insufficient: number;
     trees_excluded: number;
     trees_in_carbon_total: number;
@@ -79,7 +85,19 @@ type ForecastResponse = {
     carbon_series: { date: string; carbon_kg: number }[];
   };
   trees: TreeForecast[];
+  provisional: {
+    mode: ProvisionalMode;
+    source: "site" | "reference" | null;
+    rate_cm_per_year: number | null;
+    label: string | null;
+    unavailable: string | null;
+    site_rate_cm_per_year: number | null;
+    site_trees: number;
+    reference_rate_cm_per_year: number | null;
+    min_site_trees_for_auto: number;
+  };
 };
+type ProvisionalMode = "auto" | "site" | "reference" | "off";
 
 type Props = {
   site: Site;
@@ -90,11 +108,30 @@ type Props = {
 
 const STATUS: Record<TreeForecast["status"], { label: string; tone: Tone }> = {
   ok: { label: "Diprakirakan", tone: "green" },
+  provisional: { label: "Sementara", tone: "blue" },
   insufficient_history: { label: "Riwayat kurang", tone: "amber" },
   excluded: { label: "Dikecualikan", tone: "neutral" },
 };
 
 const HORIZONS = [1, 3, 5, 10, 20, 30];
+
+/**
+ * Nilai awal laju pertambahan diameter Nyamplung untuk prakiraan sementara.
+ * Angka ini adalah perkiraan kasar dari pustaka (diameter ÷ umur), bukan riap yang
+ * dilaporkan langsung. Peneliti sebaiknya memverifikasi atau menggantinya.
+ */
+const REFERENCE_PRESETS = [
+  {
+    value: "1.3",
+    label: "1,3 cm/th · tanaman muda",
+    note: "Tanaman umur 4 tahun di lahan pasir pantai Pangandaran: diameter rata-rata 5,08 cm ÷ 4 tahun.",
+  },
+  {
+    value: "0.7",
+    label: "0,7 cm/th · tegakan tua",
+    note: "Tegakan alam di Malaysia: DBH 50 cm dalam 70 tahun (dikutip dalam buku bioenergi CIFOR-ICRAF 2022).",
+  },
+];
 const SERIES = "#1e5631"; // hijau aplikasi (DARK_GREEN)
 const BAND = "#dcebe1";
 
@@ -377,6 +414,8 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [metric, setMetric] = useState<"dbh" | "carbon">("dbh");
+  const [provisionalMode, setProvisionalMode] = useState<ProvisionalMode>("auto");
+  const [referenceRate, setReferenceRate] = useState(REFERENCE_PRESETS[0].value);
 
   useEffect(() => {
     let active = true;
@@ -391,6 +430,10 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
     };
   }, [site.id]);
 
+  const parsedReference = Number(referenceRate.replace(",", "."));
+  const validReference =
+    Number.isFinite(parsedReference) && parsedReference > 0 && parsedReference <= 10 ? parsedReference : null;
+
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -401,6 +444,8 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
         method,
         horizon_years: horizon,
         model_id: modelId || undefined,
+        provisional: provisionalMode,
+        reference_growth_cm_per_year: validReference ?? undefined,
       })}`
     )
       .then((result) => active && setData(result))
@@ -409,7 +454,7 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
     return () => {
       active = false;
     };
-  }, [site.id, method, horizon, modelId]);
+  }, [site.id, method, horizon, modelId, provisionalMode, validReference]);
 
   const rows = useMemo(
     () =>
@@ -422,7 +467,7 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
   );
   const selected =
     data?.trees.find((r) => r.tree_id === selectedTreeId) ||
-    rows.find((r) => r.status === "ok") ||
+    rows.find((r) => r.status === "ok" || r.status === "provisional") ||
     rows[0];
   const finalYear = year(data?.targets[data.targets.length - 1]);
   const okRows = (data?.trees || []).filter((r) => r.status === "ok" && r.fit);
@@ -503,7 +548,66 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
               ))}
             </select>
           </Field>
+          <Field
+            label="Prakiraan sementara"
+            hint="Untuk pohon yang baru diukur sekali."
+          >
+            <select value={provisionalMode} onChange={(e) => setProvisionalMode(e.target.value as ProvisionalMode)}>
+              <option value="auto">Otomatis (kawasan, lalu referensi)</option>
+              <option value="site">Rata-rata kawasan</option>
+              <option value="reference">Laju referensi</option>
+              <option value="off">Nonaktif</option>
+            </select>
+          </Field>
+          <Field
+            label="Laju referensi (cm/tahun)"
+            hint={
+              REFERENCE_PRESETS.find((p) => p.value === referenceRate)?.note ||
+              (validReference == null ? "Isi angka antara 0 dan 10." : "Nilai dari peneliti.")
+            }
+          >
+            <div style={{ display: "flex", gap: 8 }}>
+              <select
+                aria-label="Pilih nilai referensi"
+                value={REFERENCE_PRESETS.some((p) => p.value === referenceRate) ? referenceRate : "custom"}
+                onChange={(e) => e.target.value !== "custom" && setReferenceRate(e.target.value)}
+                disabled={provisionalMode === "off" || provisionalMode === "site"}
+                style={{ flex: "1 1 auto", minWidth: 0 }}
+              >
+                {REFERENCE_PRESETS.map((p) => (
+                  <option key={p.value} value={p.value}>
+                    {p.label}
+                  </option>
+                ))}
+                <option value="custom">Nilai sendiri</option>
+              </select>
+              <input
+                aria-label="Laju referensi dalam cm per tahun"
+                inputMode="decimal"
+                value={referenceRate}
+                onChange={(e) => setReferenceRate(e.target.value)}
+                disabled={provisionalMode === "off" || provisionalMode === "site"}
+                style={{ width: 72, flex: "none" }}
+              />
+            </div>
+          </Field>
         </div>
+        {data && data.provisional.mode !== "off" && (
+          <p style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 14, fontSize: 12.5, color: "#1f4f9a" }}>
+            <Info size={15} style={{ flex: "none", marginTop: 1 }} />
+            <span>
+              {data.provisional.rate_cm_per_year != null && data.provisional.label
+                ? `Prakiraan sementara memakai ${num(data.provisional.rate_cm_per_year, 2)} cm/tahun: ${data.provisional.label}.`
+                : data.provisional.unavailable}
+              {data.provisional.site_trees > 0 &&
+                data.provisional.source !== "site" &&
+                ` Rata-rata kawasan saat ini ${num(data.provisional.site_rate_cm_per_year, 2)} cm/tahun dari ${data.provisional.site_trees} pohon` +
+                  (data.provisional.mode === "auto" && data.provisional.site_trees < data.provisional.min_site_trees_for_auto
+                    ? ` (mode otomatis baru memakainya setelah ada ${data.provisional.min_site_trees_for_auto} pohon bila laju referensi diisi).`
+                    : ".")}
+            </span>
+          </p>
+        )}
         {data && (
           <p style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 14, fontSize: 12.5, color: "#6e7a70" }}>
             <Info size={15} style={{ flex: "none", marginTop: 1 }} />
@@ -531,10 +635,11 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                 <Trees size={17} /> Pohon diprakirakan
               </div>
               <strong>
-                {data.summary.trees_forecast}
+                {data.summary.trees_forecast + data.summary.trees_provisional}
                 <small> / {data.summary.trees_total}</small>
               </strong>
               <span>
+                {data.summary.trees_forecast} tren sendiri · {data.summary.trees_provisional} sementara ·{" "}
                 {data.summary.trees_insufficient} riwayat kurang · {data.summary.trees_excluded} dikecualikan
               </span>
             </div>
@@ -595,7 +700,10 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
               />
               <p style={{ fontSize: 12, color: "#8a978b", marginTop: 8 }}>
                 Total hanya menjumlahkan {data.summary.trees_in_carbon_total} pohon yang karbonnya tersedia pada
-                semua titik waktu.
+                semua titik waktu
+                {data.summary.trees_provisional_in_total > 0
+                  ? `, termasuk ${data.summary.trees_provisional_in_total} pohon dengan prakiraan sementara.`
+                  : "."}
               </p>
             </section>
           )}
@@ -620,6 +728,7 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                   <select value={status} onChange={(e) => setStatus(e.target.value)}>
                     <option value="">Semua</option>
                     <option value="ok">Diprakirakan</option>
+                    <option value="provisional">Sementara</option>
                     <option value="insufficient_history">Riwayat kurang</option>
                     <option value="excluded">Dikecualikan</option>
                   </select>
@@ -705,7 +814,7 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                     </button>
                   </div>
 
-                  {selected.status !== "ok" ? (
+                  {selected.status !== "ok" && selected.status !== "provisional" ? (
                     <div style={{ display: "grid", gap: 8 }}>
                       <Pill tone={STATUS[selected.status].tone}>{STATUS[selected.status].label}</Pill>
                       {selected.reasons.map((reason) => (
@@ -750,9 +859,24 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                             ["Laju DBH", `${num(selected.fit.dbh_growth_cm_per_year, 2)} cm/tahun`],
                             ["Laju relatif", `${num(selected.fit.relative_growth_pct_per_year, 1)}%/tahun`],
                             ["Jumlah pengukuran", String(selected.fit.n)],
-                            ["Rentang data", `${num(selected.fit.span_years * 12, 0)} bulan`],
-                            ["R²", selected.fit.r2 == null ? "—" : num(selected.fit.r2, 3)],
-                            ["Galat baku residu", selected.fit.residual_sd == null ? "—" : num(selected.fit.residual_sd, 3)],
+                            ...(selected.fit.provisional
+                              ? [
+                                  ["Jenis prakiraan", "Sementara"],
+                                  [
+                                    "Sumber laju",
+                                    selected.fit.source === "site"
+                                      ? `Rata-rata kawasan (${selected.fit.site_trees} pohon)`
+                                      : "Laju referensi",
+                                  ],
+                                ]
+                              : [
+                                  ["Rentang data", `${num(selected.fit.span_years * 12, 0)} bulan`],
+                                  ["R²", selected.fit.r2 == null ? "—" : num(selected.fit.r2, 3)],
+                                  [
+                                    "Galat baku residu",
+                                    selected.fit.residual_sd == null ? "—" : num(selected.fit.residual_sd, 3),
+                                  ],
+                                ]),
                           ].map(([label, value]) => (
                             <div key={label} style={{ background: "#f7f8f5", borderRadius: 8, padding: "8px 10px" }}>
                               <dt style={{ color: "#8a978b", fontSize: 11.5 }}>{label}</dt>

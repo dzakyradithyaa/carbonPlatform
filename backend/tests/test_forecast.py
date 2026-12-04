@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from app.forecast import add_years, fit_trend, predict, t_critical
+from app.forecast import add_years, choose_provisional_rate, fit_trend, predict, t_critical
 
 
 # ---------------------------------------------------------------- algoritma (tanpa database)
@@ -100,3 +100,67 @@ def test_forecast_requires_two_approved_measurements_and_site_access(world, inve
 
     outsider = world["client"]("outsider")
     assert outsider.get('/api/forecast/trees', params={"site_id": "site"}).status_code in {403, 404}
+
+
+# ---------------------------------------------------------------- prakiraan sementara
+
+def test_provisional_rate_selection_prefers_site_average_only_with_enough_trees():
+    assert choose_provisional_rate("off", 2.0, 10, 1.0) is None
+    assert choose_provisional_rate("auto", 2.0, 3, 1.0)["source"] == "site"
+    assert choose_provisional_rate("auto", 2.0, 2, 1.0)["source"] == "reference"
+    assert choose_provisional_rate("auto", 2.0, 2, None)["source"] == "site"
+    assert choose_provisional_rate("auto", None, 0, None)["rate"] is None
+    assert choose_provisional_rate("site", None, 0, 1.0)["rate"] is None
+    assert choose_provisional_rate("reference", 2.0, 5, None)["rate"] is None
+    assert choose_provisional_rate("reference", 2.0, 5, 1.3)["rate"] == 1.3
+
+
+def _single_measurement_tree(client, survey):
+    from conftest import ok
+    tree = ok(client.post('/api/trees', json={"site_id": "site", "survey_id": survey["id"], "tag": "TEST-SINGLE",
+                                              "longitude": 110.2852, "latitude": -7.8852}), 201)
+    row = ok(client.post(f'/api/trees/{tree["id"]}/observations', json={
+        "survey_id": survey["id"], "observed_at": survey["acquired_at"], "dbh_cm": 15, "condition": "alive"}), 201)
+    ok(client.post(f'/api/observations/{row["id"]}/review', json={
+        "status": "approved", "reason": "Fixture satu pengukuran", "revision": row["revision"]}))
+    return tree
+
+
+def test_single_measurement_tree_gets_provisional_forecast_from_reference_rate(inventory):
+    from conftest import ok
+    client, survey = inventory["client"], inventory["surveys"][1]  # 2026-10-15
+    single = _single_measurement_tree(client, survey)
+    result = ok(client.get('/api/forecast/trees', params={
+        "site_id": "site", "horizon_years": 2, "provisional": "reference", "reference_growth_cm_per_year": 1.5}))
+    row = next(r for r in result["trees"] if r["tree_id"] == single["id"])
+    assert row["status"] == "provisional" and row["fit"]["source"] == "reference"
+    assert [p["dbh_cm"] for p in row["forecast"]] == pytest.approx([15 + 1.5 * 365 / 365.25, 15 + 1.5 * 731 / 365.25])
+    assert all(p["dbh_low"] is None for p in row["forecast"])
+    assert any("Prakiraan sementara" in flag for flag in row["flags"])
+    # Pohon dengan dua pengukuran tetap memakai trennya sendiri.
+    trend = next(r for r in result["trees"] if r["tree_id"] == inventory["tree"]["id"])
+    assert trend["status"] == "ok"
+    assert result["summary"]["trees_provisional"] == 1
+    assert result["provisional"]["source"] == "reference"
+
+
+def test_provisional_forecast_can_use_site_average_and_auto_waits_for_enough_trees(inventory):
+    from conftest import ok
+    client, survey = inventory["client"], inventory["surveys"][1]
+    single = _single_measurement_tree(client, survey)
+    site = ok(client.get('/api/forecast/trees', params={"site_id": "site", "provisional": "site", "tree_id": single["id"]}))
+    row = site["trees"][0]
+    expected_rate = 2 / (122 / 365.25)  # TEST-001: 20 → 22 cm dalam 122 hari
+    assert row["status"] == "provisional" and row["fit"]["dbh_growth_cm_per_year"] == pytest.approx(expected_rate)
+    assert site["provisional"]["site_trees"] == 1
+
+    # Mode otomatis: dengan < 3 pohon acuan, nilai referensi didahulukan; tanpa referensi
+    # rata-rata kawasan tetap dipakai dan jumlah pohon acuannya dilaporkan.
+    auto_ref = ok(client.get('/api/forecast/trees', params={"site_id": "site", "tree_id": single["id"],
+                                                            "reference_growth_cm_per_year": 1.0}))
+    assert auto_ref["trees"][0]["fit"]["source"] == "reference"
+    auto = ok(client.get('/api/forecast/trees', params={"site_id": "site", "tree_id": single["id"]}))
+    assert auto["trees"][0]["fit"]["source"] == "site" and auto["provisional"]["site_trees"] == 1
+    off = ok(client.get('/api/forecast/trees', params={"site_id": "site", "provisional": "off",
+                                                       "reference_growth_cm_per_year": 1.0, "tree_id": single["id"]}))
+    assert off["trees"][0]["status"] == "insufficient_history"
