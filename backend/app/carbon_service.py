@@ -138,7 +138,7 @@ def model_view(model):
             f"C = {p.get('quadratic_a')} × D² {p.get('quadratic_b'):+} × D {p.get('quadratic_c'):+}"
         )
         result["validation_notice"] = (
-            "Nyamplung quadratic method configured from the supplied thesis reference. "
+            "Nyamplung quadratic method configured from the supplied scientific reference. "
             "Software implementation agreement does not establish independent biological validation."
         )
     elif model.family == "external":
@@ -216,7 +216,7 @@ def tree_input(tree, obs, survey):
 def calculate(tree, observation, model):
     """Calculate carbon using only the inputs required by the selected family.
 
-    The thesis-based Nyamplung equation uses DBH only. Condition, height,
+    The Nyamplung equation uses DBH only. Condition, height,
     species text, and georeferencing are inventory/context attributes; they do
     not gate this equation. Other generic biomass equations retain their own
     species, living-condition, and height requirements.
@@ -233,7 +233,7 @@ def calculate(tree, observation, model):
     diameter = observation.dbh_cm
 
     if family == "nyamplung_quadratic":
-        # Hasnah et al. / thesis equation:
+        # Hasnah et al. equation:
         # C = a * DBH^2 + b * DBH + c. Height is not part of this equation.
         if diameter is None or not math.isfinite(diameter) or diameter <= 0:
             reasons.append("A positive measured dbh_cm (in cm) is required.")

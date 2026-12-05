@@ -79,7 +79,7 @@ const MODEL_TEMPLATES: ModelTemplate[] = [
     inputs: "Keliling batang (cm) → DBH (cm)",
     description:
       "Metode utama penelitian untuk Calophyllum inophyllum. Nilai dihitung per batang, dijumlahkan per pohon unik, lalu dijumlahkan per plot.",
-    tag: "Sesuai skripsi",
+    tag: "Metode utama",
   },
   {
     id: "dbh-height",
@@ -88,8 +88,8 @@ const MODEL_TEMPLATES: ModelTemplate[] = [
     equation: "Biomassa = a × DBHᵇ × Tinggiᶜ",
     inputs: "DBH (cm), tinggi (m), fraksi karbon",
     description:
-      "Bentuk persamaan tambahan di luar metode skripsi. Gunakan hanya bila ada publikasi yang mendukung koefisien dan satuannya.",
-    tag: "Kustom · bukan metode skripsi",
+      "Bentuk persamaan tambahan di luar metode utama. Gunakan hanya bila ada publikasi yang mendukung koefisien dan satuannya.",
+    tag: "Kustom",
   },
   {
     id: "dbh-only",
@@ -98,8 +98,8 @@ const MODEL_TEMPLATES: ModelTemplate[] = [
     equation: "Biomassa = a × DBHᵇ",
     inputs: "DBH (cm), fraksi karbon",
     description:
-      "Bentuk persamaan tambahan di luar metode skripsi. Gunakan hanya bila ada publikasi yang mendukung koefisien dan satuannya.",
-    tag: "Kustom · bukan metode skripsi",
+      "Bentuk persamaan tambahan di luar metode utama. Gunakan hanya bila ada publikasi yang mendukung koefisien dan satuannya.",
+    tag: "Kustom",
   },
   {
     id: "external",
@@ -109,7 +109,7 @@ const MODEL_TEMPLATES: ModelTemplate[] = [
     inputs: "Nilai karbon, sumber, dan bukti metode",
     description:
       "Untuk mengimpor hasil dari perangkat lunak atau penelitian lain.",
-    tag: "Bukan template skripsi",
+    tag: "Hasil eksternal",
   },
 ];
 
@@ -121,7 +121,7 @@ const NYAMPLUNG_DEFAULTS = {
 };
 
 const NYAMPLUNG_REFERENCE =
-  "Hasnah, T. M., Hanudin, E., Leksono, B., Rahman, S. A., Purwanto, B. H., Windyarini, E., Maulana, A. M., & Baral, H. (2025). Carbon stock in Calophyllum inophyllum provenances from eight islands in Indonesia: associate soil physicochemical properties and litter fiber content. Forest Science and Technology, 21(1), 51–63. https://doi.org/10.1080/21580103.2024.2438605. Persamaan dan konstanta mengikuti skripsi: D = K/3,14 dan C = 0,4172D² − 1,3433D + 2,3498.";
+  "Hasnah, T. M., Hanudin, E., Leksono, B., Rahman, S. A., Purwanto, B. H., Windyarini, E., Maulana, A. M., & Baral, H. (2025). Carbon stock in Calophyllum inophyllum provenances from eight islands in Indonesia: associate soil physicochemical properties and litter fiber content. Forest Science and Technology, 21(1), 51–63. https://doi.org/10.1080/21580103.2024.2438605. Persamaan dan konstanta: D = K/3,14 dan C = 0,4172D² − 1,3433D + 2,3498.";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "Draf",
@@ -3222,7 +3222,7 @@ function ModelModal({
           <span className="eyebrow">01 · PILIH STRUKTUR</span>
           <h3>Bagaimana karbon dihitung?</h3>
           <p>
-            Template Nyamplung dari skripsi sudah dipilih otomatis. Template
+            Template Nyamplung sudah dipilih otomatis. Template
             lain tersedia untuk metode berbeda dan perlu disesuaikan dengan
             sumber ilmiahnya.
           </p>
@@ -3304,14 +3304,14 @@ function ModelModal({
             {family === "nyamplung_quadratic" ? (
               <>
                 <p>
-                  Nilai awal terisi dari metode yang dijelaskan dalam skripsi.
+                  Nilai awal terisi dari metode acuan Hasnah et al. (2025).
                   Peneliti dapat mengubahnya bila ada revisi sumber atau versi
                   metode yang berbeda.
                 </p>
                 <div className="form-grid carbon-parameter-grid">
                   <Field
                     label="Konstanta konversi keliling ke DBH"
-                    hint="Dikunci sesuai skripsi: K / 3,14."
+                    hint="Dikunci: K / 3,14."
                   >
                     <input
                       type="number"
@@ -3352,7 +3352,7 @@ function ModelModal({
                 <div className="carbon-model-source-lock">
                   <CheckCircle2 size={16} />
                   <span>
-                    Nilai awal skripsi: K/3,14; a = 0,4172; b = −1,3433; c =
+                    Nilai awal: K/3,14; a = 0,4172; b = −1,3433; c =
                     2,3498. Tinggi pohon tidak digunakan dalam persamaan ini.
                   </span>
                 </div>
@@ -3500,7 +3500,7 @@ function ModelModal({
             <p>
               Peneliti atau administrator harus meninjau dan menyetujui model
               sebelum digunakan. Template Nyamplung menggunakan angka dari
-              skripsi Anda; hasil persamaan diterapkan per batang, dijumlahkan
+              metode acuan; hasil persamaan diterapkan per batang, dijumlahkan
               per pohon unik, lalu per plot. Persetujuan metode mencatat
               penerimaan konfigurasi, bukan validasi biologis independen.
             </p>
