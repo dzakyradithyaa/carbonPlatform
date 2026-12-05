@@ -22,6 +22,7 @@ import { api } from "../api";
 import { useWidth } from "../theme";
 import { useLiteMode } from "../utils/netProfile";
 import { GRID_LEGEND } from "../utils/branchCarbon";
+import { TreeLayer3D, type TreeSpec } from "./TreeLayer3D";
 import {
   buildPlotInventory,
   groupTreesByIdentity,
@@ -230,30 +231,6 @@ function hashUnit(value: string): number {
   return (hash >>> 0) / 4294967295;
 }
 
-function circlePolygon(
-  center: [number, number],
-  radiusM: number,
-  seed: string,
-  irregular = false
-): number[][] {
-  const points: number[][] = [];
-  const count = 10;
-  const phase = hashUnit(`${seed}:phase`) * Math.PI * 2;
-  for (let i = 0; i < count; i++) {
-    const angle = phase + (i / count) * Math.PI * 2;
-    const variation = irregular ? 0.88 + hashUnit(`${seed}:${i}`) * 0.24 : 1;
-    points.push(
-      metersToLngLat(
-        center,
-        Math.cos(angle) * radiusM * variation,
-        Math.sin(angle) * radiusM * variation
-      )
-    );
-  }
-  points.push(points[0]);
-  return points;
-}
-
 function visualTreePosition(
   center: [number, number],
   index: number,
@@ -395,6 +372,8 @@ function InlineToolButton({
 
 export default function TreeMap(props: Props) {
   const [fieldworkPlots, setFieldworkPlots] = useState<any[]>([]);
+  const { lite } = useLiteMode();
+  const treeLayerRef = useRef<TreeLayer3D | null>(null);
   const plotInventory = useMemo(
     () => buildPlotInventory(fieldworkPlots, props.allTrees || props.trees),
     [fieldworkPlots, props.allTrees, props.trees]
@@ -561,6 +540,11 @@ export default function TreeMap(props: Props) {
       return;
     }
     mapRef.current = map;
+    const treeLayer = new TreeLayer3D(
+      props.site.longitude,
+      props.site.latitude
+    );
+    treeLayerRef.current = treeLayer;
 
     const nav = new maplibregl.NavigationControl({ showCompass: true });
     const scale = new maplibregl.ScaleControl({ unit: "metric" });
@@ -641,8 +625,6 @@ export default function TreeMap(props: Props) {
       });
       map.addSource("trees", { type: "geojson", data: empty });
       map.addSource("crowns", { type: "geojson", data: empty });
-      map.addSource("tree-trunks-3d", { type: "geojson", data: empty });
-      map.addSource("tree-canopies-3d", { type: "geojson", data: empty });
 
       // Batas luar area survei: mengikuti footprint TIFF bila bounds tersedia,
       // atau kotak yang mengurung plot paling utara/selatan/timur/barat.
@@ -719,41 +701,6 @@ export default function TreeMap(props: Props) {
       });
 
       map.addLayer({
-        id: "tree-trunks-3d",
-        type: "fill-extrusion",
-        source: "tree-trunks-3d",
-        paint: {
-          "fill-extrusion-color": [
-            "case",
-            ["boolean", ["get", "selected"], false],
-            "#7b451e",
-            "#76502f",
-          ],
-          "fill-extrusion-height": ["get", "height_m"],
-          "fill-extrusion-base": 0,
-          "fill-extrusion-opacity": 0.98,
-          "fill-extrusion-vertical-gradient": true,
-        },
-      });
-      map.addLayer({
-        id: "tree-canopies-3d",
-        type: "fill-extrusion",
-        source: "tree-canopies-3d",
-        paint: {
-          "fill-extrusion-color": [
-            "case",
-            ["boolean", ["get", "selected"], false],
-            "#e0a52e",
-            ["get", "color"],
-          ],
-          "fill-extrusion-height": ["get", "top_m"],
-          "fill-extrusion-base": ["get", "base_m"],
-          "fill-extrusion-opacity": 0.97,
-          "fill-extrusion-vertical-gradient": true,
-        },
-      });
-
-      map.addLayer({
         id: "tree-crown-fill",
         type: "fill",
         source: "crowns",
@@ -781,6 +728,8 @@ export default function TreeMap(props: Props) {
           "line-width": ["case", ["boolean", ["get", "selected"], false], 3, 1],
         },
       });
+      // Pohon 3D bercabang (three.js custom layer).
+      map.addLayer(treeLayer);
       map.addLayer({
         id: "tree-halos",
         type: "circle",
@@ -885,13 +834,14 @@ export default function TreeMap(props: Props) {
         return;
       }
       // Pohon diprioritaskan supaya klik canopy/trunk tidak memilih poligon plot di bawahnya.
+      const picked = treeLayer.pick(e.point);
+      if (picked) {
+        p.onSelect(picked.id);
+        if (picked.plotId) p.onSelectPlot?.(picked.plotId, true);
+        return;
+      }
       const treeHits = map.queryRenderedFeatures(e.point, {
-        layers: [
-          "tree-canopies-3d",
-          "tree-trunks-3d",
-          "tree-points",
-          "tree-crown-fill",
-        ],
+        layers: ["tree-points", "tree-crown-fill"],
       });
       const treeFeature = treeHits.find((feature) => feature.properties?.id);
       if (treeFeature?.properties?.id) {
@@ -917,15 +867,10 @@ export default function TreeMap(props: Props) {
     map.on("mousemove", (e) => {
       if (modeRef.current !== "browse") return;
       const hits = map.queryRenderedFeatures(e.point, {
-        layers: [
-          "tree-canopies-3d",
-          "tree-trunks-3d",
-          "tree-points",
-          "tree-crown-fill",
-          "plot-grid-fill",
-        ],
+        layers: ["tree-points", "tree-crown-fill", "plot-grid-fill"],
       });
-      map.getCanvas().style.cursor = hits.length ? "pointer" : "";
+      map.getCanvas().style.cursor =
+        hits.length || treeLayer.pick(e.point) ? "pointer" : "";
     });
     const observer = new ResizeObserver(() => map.resize());
     observer.observe(container.current);
@@ -1067,8 +1012,7 @@ export default function TreeMap(props: Props) {
 
     const pointFeatures: any[] = [];
     const crownFeatures: any[] = [];
-    const trunkFeatures: any[] = [];
-    const canopyFeatures: any[] = [];
+    const treeSpecs: TreeSpec[] = [];
     const plotByCode = new Map(
       plotInventory.map((plot) => [normalizePlotCode(plot.code), plot])
     );
@@ -1164,11 +1108,6 @@ export default function TreeMap(props: Props) {
         const equivalentDbh = dbhValues.length
           ? Math.sqrt(dbhValues.reduce((sum, dbh) => sum + dbh ** 2, 0))
           : null;
-        const canopyBase = Math.max(1.15, Math.min(2.1, treeHeight * 0.34));
-        const canopyRadius =
-          equivalentDbh != null
-            ? Math.max(0.48, Math.min(1.25, 0.42 + equivalentDbh * 0.018))
-            : 0.68;
         const properties = {
           id: tree.id,
           tag: logicalTree.tag,
@@ -1184,85 +1123,40 @@ export default function TreeMap(props: Props) {
           properties,
         });
 
-        // Model hanya satu tajuk per pohon. Batang-batang yang diimpor dengan
-        // akhiran (1), (2), dst. tetap dirender sebagai beberapa batang kecil
-        // yang berdekatan di bawah tajuk yang sama.
-        const stemMembers = logicalTree.trees.flatMap((member) => {
-          const count = Math.max(
-            1,
-            member.observation?.branches?.length || member.branches?.length || 1
-          );
-          return Array.from({ length: count }, (_, stemIndex) => ({
-            member,
-            stemIndex,
-            count,
-          }));
-        });
-        stemMembers.forEach(({ member, stemIndex }, stemPositionIndex) => {
-          const angle =
-            (2 * Math.PI * stemPositionIndex) / Math.max(1, stemMembers.length);
-          const offset = stemMembers.length > 1 ? 0.16 : 0;
-          const stemPosition: [number, number] = [
-            position![0] +
-              (Math.cos(angle) * offset) /
-                (111320 * Math.cos((position![1] * Math.PI) / 180)),
-            position![1] + (Math.sin(angle) * offset) / 110574,
-          ];
-          trunkFeatures.push({
-            type: "Feature",
-            geometry: {
-              type: "Polygon",
-              coordinates: [
-                circlePolygon(
-                  stemPosition,
-                  0.105,
-                  `${member.id}:stem:${stemIndex}`
-                ),
-              ],
-            },
-            properties: { ...properties, height_m: canopyBase },
-          });
+        // Pohon 3D: jumlah batang mengikuti data (branches), termasuk batang
+        // berakhiran (1), (2), dst. yang digabung sebagai satu pohon logis.
+        treeSpecs.push({
+          id: tree.id,
+          plotId,
+          lng: position[0],
+          lat: position[1],
+          heightM: treeHeight,
+          color,
+          selected,
+          bare: condition === "dead",
+          equivalentDbhCm: equivalentDbh,
+          stems: logicalTree.trees.flatMap((member) => {
+            const branches: any[] = member.observation?.branches?.length
+              ? (member.observation.branches as any[])
+              : member.branches?.length
+              ? (member.branches as any[])
+              : [];
+            const pick = (v: unknown) => {
+              const x = Number(v);
+              return Number.isFinite(x) && x > 0 ? x : null;
+            };
+            const base = {
+              dbhCm: pick(member.observation?.dbh_cm),
+              heightM: pick(member.observation?.height_m),
+            };
+            if (!branches.length) return [base];
+            return branches.map((b) => ({
+              dbhCm: pick(b?.dbh_cm ?? b?.diameter_cm) ?? base.dbhCm,
+              heightM: pick(b?.height_m) ?? base.heightM,
+            }));
+          }),
         });
 
-        const crownSpan = Math.max(0.8, treeHeight - canopyBase);
-        canopyFeatures.push({
-          type: "Feature",
-          geometry: {
-            type: "Polygon",
-            coordinates: [
-              circlePolygon(
-                position,
-                canopyRadius,
-                `${tree.id}:canopy-lower`,
-                true
-              ),
-            ],
-          },
-          properties: {
-            ...properties,
-            base_m: canopyBase * 0.82,
-            top_m: canopyBase + crownSpan * 0.68,
-          },
-        });
-        canopyFeatures.push({
-          type: "Feature",
-          geometry: {
-            type: "Polygon",
-            coordinates: [
-              circlePolygon(
-                position,
-                canopyRadius * 0.72,
-                `${tree.id}:canopy-upper`,
-                true
-              ),
-            ],
-          },
-          properties: {
-            ...properties,
-            base_m: canopyBase + crownSpan * 0.43,
-            top_m: treeHeight,
-          },
-        });
         const geom =
           tree.crown_geojson?.type === "Feature"
             ? tree.crown_geojson.geometry
@@ -1285,6 +1179,7 @@ export default function TreeMap(props: Props) {
         tree.condition || tree.observation?.condition || "unknown";
       const color =
         condition === "unknown" ? "#4f8a55" : colors[condition] || "#4f8a55";
+      const selected = tree.id === props.selectedId;
       const properties = {
         id: tree.id,
         tag: tree.tag,
@@ -1292,7 +1187,7 @@ export default function TreeMap(props: Props) {
         plot_code: "",
         position_source: "recorded",
         color,
-        selected: tree.id === props.selectedId,
+        selected,
       };
       const position: [number, number] = [tree.longitude, tree.latitude];
       pointFeatures.push({
@@ -1300,33 +1195,24 @@ export default function TreeMap(props: Props) {
         geometry: { type: "Point", coordinates: position },
         properties,
       });
-      trunkFeatures.push({
-        type: "Feature",
-        geometry: {
-          type: "Polygon",
-          coordinates: [circlePolygon(position, 0.14, `${tree.id}:trunk`)],
-        },
-        properties: { ...properties, height_m: 1.5 },
-      });
-      canopyFeatures.push({
-        type: "Feature",
-        geometry: {
-          type: "Polygon",
-          coordinates: [
-            circlePolygon(position, 0.68, `${tree.id}:canopy-lower`, true),
-          ],
-        },
-        properties: { ...properties, base_m: 1.05, top_m: 3.25 },
-      });
-      canopyFeatures.push({
-        type: "Feature",
-        geometry: {
-          type: "Polygon",
-          coordinates: [
-            circlePolygon(position, 0.49, `${tree.id}:canopy-upper`, true),
-          ],
-        },
-        properties: { ...properties, base_m: 2.55, top_m: 4.5 },
+
+      const looseHeight = Number(tree.observation?.height_m);
+      const looseDbh = Number(tree.observation?.dbh_cm);
+      const hasDbh = Number.isFinite(looseDbh) && looseDbh > 0;
+      treeSpecs.push({
+        id: tree.id,
+        plotId: "",
+        lng: position[0],
+        lat: position[1],
+        heightM:
+          Number.isFinite(looseHeight) && looseHeight > 0
+            ? Math.max(2, Math.min(22, looseHeight))
+            : 4.5,
+        color,
+        selected,
+        bare: condition === "dead",
+        equivalentDbhCm: hasDbh ? looseDbh : null,
+        stems: [{ dbhCm: hasDbh ? looseDbh : null }],
       });
     }
 
@@ -1346,14 +1232,7 @@ export default function TreeMap(props: Props) {
       type: "FeatureCollection",
       features: crownFeatures,
     });
-    (map.getSource("tree-trunks-3d") as maplibregl.GeoJSONSource)?.setData({
-      type: "FeatureCollection",
-      features: trunkFeatures,
-    });
-    (map.getSource("tree-canopies-3d") as maplibregl.GeoJSONSource)?.setData({
-      type: "FeatureCollection",
-      features: canopyFeatures,
-    });
+    treeLayerRef.current?.setTrees(treeSpecs, { lite });
   }, [
     ready,
     plotInventory,
@@ -1363,6 +1242,7 @@ export default function TreeMap(props: Props) {
     props.selectedPlotId,
     props.colorMode,
     props.carbonValues,
+    lite,
     props.multispectral?.bounds,
     props.layer?.bounds,
   ]);
@@ -1451,8 +1331,6 @@ export default function TreeMap(props: Props) {
     props.layer?.tile_url,
     props.multispectral?.tile_url,
   ]);
-
-  const { lite } = useLiteMode();
 
   // Render Layer Raster GeoTIFF (.tiff)
   useEffect(() => {
