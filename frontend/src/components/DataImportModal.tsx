@@ -1,19 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, DragEvent, ReactNode } from "react";
-import { Check, X } from "lucide-react";
+import {
+  AlertCircle,
+  Box,
+  Check,
+  ChevronRight,
+  FileSpreadsheet,
+  Info,
+  Layers,
+  Leaf,
+  RefreshCw,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { Site, Survey } from "../types";
 import { post } from "../api";
 import { t } from "../theme";
 import {
   formatBytes,
   INITIAL_UPLOAD_STATE,
-  UploadProgressBar,
   uploadFileStreamWithProgress,
   uploadWithProgress,
 } from "./UploadProgress";
 import type { UploadProgressState } from "./UploadProgress";
 import type { StepState } from "./ImportStepper";
-import { Btn, IconButton, P, Pill, card } from "./panelUi";
+import { P } from "./panelUi";
 
 type ImportTab = "csv" | "multispectral" | "lidar";
 
@@ -758,7 +770,10 @@ async function normalizeSpreadsheetFile(
     let baseTag = (rec["tag"] || "").trim() || `P${idx + 1}`;
     const plotVal = (rec["plot"] || "").trim();
 
-    if (plotVal && !baseTag.toLowerCase().startsWith(`${plotVal.toLowerCase()}-`)) {
+    if (
+      plotVal &&
+      !baseTag.toLowerCase().startsWith(`${plotVal.toLowerCase()}-`)
+    ) {
       baseTag = `${plotVal}-${baseTag}`;
       plotPrefixedCount++;
     }
@@ -802,43 +817,308 @@ async function normalizeSpreadsheetFile(
   };
 }
 
-/* ---------- Komponen tampilan (gaya sama dengan panel kanan) ---------- */
+/* ---------- Gaya modal (portrait, bersih, animasi) ---------- */
 
-const FOCUS_RING = "0 0 0 3px #d5e8dc";
+const MODAL_CSS = `
+@property --di-a{syntax:"<angle>";inherits:false;initial-value:0deg}
+.dim-root{--di-ink:#1f2937;--di-ink2:#6b7280;--di-ink3:#9ca3af;--di-line:#e5e7eb;--di-line2:#d5d9e0;--di-canvas:#f4f5f7;--di-soft:#f9fafb;
+--di-tint:color-mix(in srgb,var(--di-accent) 9%,#fff);--di-tint2:color-mix(in srgb,var(--di-accent) 18%,#fff);
+--di-edge:color-mix(in srgb,var(--di-accent) 50%,#fff);--di-deep:color-mix(in srgb,var(--di-accent) 70%,#1f2937);
+--di-shine:linear-gradient(100deg,var(--di-accent) 40%,var(--di-edge) 50%,var(--di-accent) 60%);
+position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.28);
+-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);color:var(--di-ink);animation:dim-fade .2s ease-out both}
+.dim-root *,.dim-root *::before,.dim-root *::after{box-sizing:border-box}
 
-const inputBase: CSSProperties = {
-  width: "100%",
-  height: 36,
-  padding: "0 12px",
-  boxSizing: "border-box",
-  borderRadius: 8,
-  border: `1px solid ${P.hairline}`,
-  background: P.surface,
-  color: P.text,
-  fontFamily: "inherit",
-  fontSize: 13.5,
-  outline: "none",
-  transition: "border-color 0.15s ease, box-shadow 0.15s ease",
+.dim-modal{width:min(440px,100%);height:min(780px,calc(100vh - 32px));height:min(780px,calc(100dvh - 32px));display:flex;flex-direction:column;
+background:var(--di-canvas);border:1px solid var(--di-line2);border-radius:18px;overflow:hidden;
+box-shadow:0 28px 70px -18px rgba(16,24,40,.35),0 2px 8px rgba(16,24,40,.08);animation:dim-pop .3s cubic-bezier(.16,1,.3,1) both}
+
+.dim-top{flex:none;display:flex;flex-direction:column;gap:14px;padding:16px 16px 14px;background:#fff;border-bottom:1px solid var(--di-line)}
+.dim-head{display:flex;align-items:center;gap:12px}
+.dim-head-ic{flex:none;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:var(--di-tint);color:var(--di-accent)}
+.dim-head-tx{flex:1;min-width:0}
+.dim-title{margin:0;font-size:15.5px;font-weight:600;letter-spacing:-.1px}
+.dim-sub{margin-top:2px;font-size:12.5px;color:var(--di-ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dim-x{flex:none;width:32px;height:32px;border:0;border-radius:9px;background:transparent;color:var(--di-ink2);display:grid;place-items:center;cursor:pointer;transition:background-color .15s,color .15s}
+.dim-x:hover{background:var(--di-canvas);color:var(--di-ink)}
+.dim-x:focus-visible{outline:2px solid var(--di-accent);outline-offset:1px}
+.dim-x svg{transition:transform .25s}
+.dim-x:hover svg{transform:rotate(90deg)}
+.dim-x-gap{flex:none;width:32px}
+
+.dim-tabs{position:relative;display:grid;grid-template-columns:repeat(3,1fr);padding:3px;border-radius:12px;background:var(--di-canvas)}
+.dim-tab-ind{position:absolute;top:3px;bottom:3px;left:3px;width:calc((100% - 6px) / 3);border-radius:9px;background:#fff;box-shadow:0 1px 2px rgba(16,24,40,.14);
+transform:translateX(calc(var(--di-i,0) * 100%));transition:transform .34s cubic-bezier(.3,1.25,.4,1)}
+.dim-tab{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:7px;height:34px;border:0;border-radius:9px;background:transparent;
+color:var(--di-ink2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:color .2s}
+.dim-tab:hover:not(:disabled){color:var(--di-ink)}
+.dim-tab:focus-visible{outline:2px solid var(--di-accent);outline-offset:1px}
+.dim-tab:disabled{cursor:not-allowed}
+.dim-tab.is-on{color:var(--di-ink);font-weight:600}
+.dim-tab svg{transition:color .2s,transform .3s}
+.dim-tab.is-on svg{color:var(--di-accent);transform:scale(1.1)}
+
+.dim-steps{list-style:none;margin:0;padding:0;display:flex;align-items:center;flex-wrap:nowrap;gap:4px}
+.dim-chev{color:var(--di-ink3);display:inline-flex}
+.dim-step{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border-radius:999px;background:#eef0f3;color:var(--di-ink2);
+font-size:12.5px;font-weight:600;white-space:nowrap;transition:background-color .3s,color .3s}
+.dim-step.is-done{background:var(--di-tint2);color:var(--di-deep)}
+.dim-step.is-done svg{animation:dim-pop-in .4s cubic-bezier(.3,1.6,.5,1) both}
+.dim-step.is-active{color:#fff;background-image:var(--di-shine);background-size:300% 100%;animation:dim-sheen 1.6s linear infinite}
+
+.dim-bodywrap{position:relative;flex:1 1 auto;min-height:0}
+.dim-body{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:16px}
+.dim-pane{display:flex;flex-direction:column;gap:12px;animation:dim-pane .28s cubic-bezier(.16,1,.3,1) both}
+.dim-pane>*{flex:none}
+.dim-enter{animation:dim-swap .38s cubic-bezier(.16,1,.3,1) both}
+
+.dim-drop{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;padding:26px 18px;text-align:center;background:#fff;
+border:1px solid var(--di-line2);border-radius:16px;cursor:pointer;transition:border-color .2s,background-color .2s,box-shadow .2s,transform .2s}
+.dim-drop:hover{border-color:var(--di-edge);background:var(--di-tint)}
+.dim-drop:focus-within{border-color:var(--di-accent);box-shadow:0 0 0 3px var(--di-tint2)}
+.dim-drop.is-filled{border-color:var(--di-edge);background:var(--di-tint)}
+.dim-drop.is-drag{border-color:var(--di-accent);background:var(--di-tint2);transform:scale(1.015);box-shadow:0 0 0 4px var(--di-tint)}
+.dim-drop.is-off{cursor:not-allowed}
+.dim-drop-ic{width:52px;height:52px;margin-bottom:8px;border-radius:15px;display:grid;place-items:center;background:var(--di-tint);color:var(--di-accent);
+transition:transform .25s cubic-bezier(.3,1.4,.5,1),background-color .2s,color .2s}
+.dim-drop:hover .dim-drop-ic{transform:translateY(-3px) scale(1.05)}
+.dim-drop.is-filled .dim-drop-ic{background:var(--di-accent);color:#fff;animation:dim-pop-in .4s cubic-bezier(.3,1.6,.5,1) both}
+.dim-drop.is-drag .dim-drop-ic{background:#fff;color:var(--di-accent);animation:dim-bounce .7s ease-in-out infinite}
+.dim-drop-t{display:block;max-width:100%;font-size:14px;font-weight:600;word-break:break-all}
+.dim-drop-h{display:block;max-width:310px;font-size:12.5px;line-height:1.5;color:var(--di-ink2)}
+.dim-drop-m{margin-top:4px}
+.dim-sr{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+
+.dim-card{background:#fff;border:1px solid var(--di-line);border-radius:14px;overflow:hidden}
+.dim-pad{padding:14px}
+.dim-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 12px}
+.dim-card-h{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600}
+.dim-card-h svg{color:var(--di-accent);flex:none}
+.dim-muted{margin:0;font-size:12.5px;line-height:1.5;color:var(--di-ink2)}
+.dim-note{display:flex;gap:8px;align-items:flex-start;padding:0 14px 12px;font-size:12.5px;line-height:1.5;color:var(--di-ink2)}
+.dim-note svg{flex:none;margin-top:2px;color:var(--di-ink3)}
+
+.dim-fields{display:flex;flex-direction:column;gap:14px}
+.dim-field{display:flex;flex-direction:column;gap:6px}
+.dim-label{font-size:12.5px;font-weight:600}
+.dim-label i{font-style:normal;font-weight:400;color:var(--di-ink2)}
+.dim-input{display:block;width:100%;height:40px;padding:0 12px;border:1px solid var(--di-line2);border-radius:10px;background:#fff;color:var(--di-ink);
+font:inherit;font-size:13.5px;outline:none;transition:border-color .15s,box-shadow .15s}
+.dim-input::placeholder{color:var(--di-ink3)}
+.dim-input:hover:not(:disabled){border-color:var(--di-ink3)}
+.dim-input:focus{border-color:var(--di-accent);box-shadow:0 0 0 3px var(--di-tint2)}
+.dim-input:disabled{background:var(--di-canvas);color:var(--di-ink2);cursor:not-allowed}
+.dim-input.is-sm{height:34px;font-size:13px}
+select.dim-input{appearance:none;-webkit-appearance:none;padding-right:34px;cursor:pointer;background-repeat:no-repeat;background-position:right 12px center;
+background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
+.dim-row2{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:10px}
+
+.dim-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.dim-chip{padding:4px 9px;border-radius:8px;background:var(--di-tint);color:var(--di-deep);font-size:12px;font-weight:500;line-height:1.35;animation:dim-pop-in .3s cubic-bezier(.3,1.4,.5,1) both}
+.dim-badge{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.dim-badge-green{background:var(--di-tint2);color:var(--di-deep)}
+.dim-badge-blue{background:#e5eefc;color:#1e4fb3}
+.dim-badge-red{background:#fbe4e1;color:#a12a1f}
+.dim-badge-amber{background:#fdf0cf;color:#8a5a00}
+
+.dim-alert{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-radius:12px;background:#fbe4e1;color:#a12a1f;font-size:13px;line-height:1.5;animation:dim-shake .4s}
+.dim-alert svg{flex:none;margin-top:2px}
+
+.dim-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 14px 14px}
+.dim-stat{padding:10px 12px;border-radius:11px;background:var(--di-canvas)}
+.dim-stat-l{font-size:12px;color:var(--di-ink2)}
+.dim-stat-v{margin-top:2px;font-size:24px;font-weight:650;line-height:1.15;letter-spacing:-.4px;font-variant-numeric:tabular-nums}
+.dim-stat.is-green .dim-stat-v{color:var(--di-deep)}
+.dim-stat.is-blue .dim-stat-v{color:#1e4fb3}
+.dim-errs{max-height:120px;overflow-y:auto;padding:9px 14px;background:#fbe4e1;color:#a12a1f;font-size:12.5px;line-height:1.55}
+
+.dim-tablewrap{overflow-x:auto;border-top:1px solid var(--di-line)}
+.dim-table{width:100%;border-collapse:collapse}
+.dim-table th{padding:8px 12px;text-align:left;background:var(--di-soft);color:var(--di-ink2);font-size:12px;font-weight:600;white-space:nowrap}
+.dim-table td{padding:9px 12px;border-top:1px solid var(--di-line);font-size:13px;white-space:nowrap}
+.dim-table tbody tr{transition:background-color .15s}
+.dim-table tbody tr:hover{background:var(--di-soft)}
+
+.dim-sp-tools{display:flex;flex-direction:column;gap:8px;padding:12px 14px}
+.dim-sp-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dim-check-l{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--di-ink2);cursor:pointer}
+.dim-check-l input{margin:0;accent-color:var(--di-accent)}
+.dim-sp-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;background:var(--di-soft);border-top:1px solid var(--di-line);font-size:12.5px;color:var(--di-ink2)}
+.dim-sp-list{max-height:300px;overflow-y:auto;overscroll-behavior:contain}
+.dim-sp-row{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1.4fr);align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--di-line);background:#fff;transition:background-color .15s}
+.dim-sp-row.is-sel{background:var(--di-tint)}
+.dim-sp-row input[type=checkbox]{margin:0;accent-color:var(--di-accent)}
+.dim-sp-tag{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px;font-weight:600}
+.dim-sp-tag span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dim-sp-meta{font-size:12px;color:var(--di-ink2)}
+.dim-sp-empty{padding:16px 14px;font-size:13px;color:var(--di-ink2)}
+.dim-sp-more{padding:10px 14px;border-top:1px solid var(--di-line);text-align:center}
+.dim-sp-dirty{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:var(--di-soft);border-top:1px solid var(--di-line);font-size:12.5px}
+.dim-sp-dirty>span:last-child{display:inline-flex;gap:8px}
+
+.dim-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid transparent;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer;
+transition:background-color .15s,border-color .15s,box-shadow .2s,filter .15s,transform .12s}
+.dim-btn:active:not(:disabled){transform:scale(.97)}
+.dim-btn:focus-visible{outline:2px solid var(--di-accent);outline-offset:2px}
+.dim-btn-md{height:42px;padding:0 18px;border-radius:11px;font-size:14px}
+.dim-btn-sm{height:32px;padding:0 12px;border-radius:9px;font-size:12.5px}
+.dim-btn-grow{flex:1}
+.dim-btn-primary{background:var(--di-accent);color:#fff;box-shadow:0 1px 2px rgba(16,24,40,.18),inset 0 1px 0 rgba(255,255,255,.18)}
+.dim-btn-primary:hover:not(:disabled){filter:brightness(1.07);box-shadow:0 8px 18px -8px var(--di-accent),inset 0 1px 0 rgba(255,255,255,.18)}
+.dim-btn-secondary{background:#fff;border-color:var(--di-line2);color:var(--di-ink)}
+.dim-btn-secondary:hover:not(:disabled){background:var(--di-canvas)}
+.dim-btn:disabled{cursor:not-allowed;background:#eceef1;border-color:transparent;color:var(--di-ink3);box-shadow:none}
+
+.dim-foot{flex:none;display:flex;flex-direction:column;gap:10px;padding:12px 16px 16px;background:#fff;border-top:1px solid var(--di-line)}
+.dim-foot-note{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#8a5a00;animation:dim-pane .25s cubic-bezier(.16,1,.3,1) both}
+.dim-foot-row{display:flex;gap:8px}
+
+.dim-stage{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:28px 24px;
+text-align:center;background:var(--di-canvas);animation:dim-fade .22s ease-out both}
+.dim-orb{position:relative;width:96px;height:96px;margin-bottom:6px;border-radius:28px;display:grid;place-items:center;background:#fff;color:var(--di-accent);
+border:1px solid var(--di-line);box-shadow:0 10px 26px -10px rgba(16,24,40,.25);transition:background-color .3s}
+.dim-orb::before{content:"";position:absolute;inset:-5px;padding:3px;border-radius:33px;background:conic-gradient(from var(--di-a),var(--di-tint2),var(--di-accent));
+-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);
+mask-composite:exclude;animation:dim-sweep 1.15s linear infinite}
+.dim-orb.is-process::before{animation-duration:1.8s}
+.dim-orb.is-done{background:var(--di-tint)}
+.dim-orb.is-done::before{animation:none;background:var(--di-accent)}
+.dim-orb.is-done::after{content:"";position:absolute;inset:-5px;border-radius:33px;border:2px solid var(--di-accent);animation:dim-burst .9s ease-out both}
+.dim-float{animation:dim-float 1.4s ease-in-out infinite}
+.dim-breathe{animation:dim-breathe 1.6s ease-in-out infinite}
+.dim-check path{stroke-dasharray:24;stroke-dashoffset:24;animation:dim-draw .5s .12s ease-out forwards}
+.dim-pct{font-size:48px;font-weight:650;line-height:1;letter-spacing:-1.4px;font-variant-numeric:tabular-nums}
+.dim-pct small{margin-left:3px;font-size:20px;font-weight:600;letter-spacing:0;color:var(--di-ink2)}
+.dim-stage-t{font-size:19px;font-weight:600;letter-spacing:-.2px;animation:dim-swap .3s both}
+.dim-stage-l{max-width:310px;font-size:13.5px;line-height:1.5;color:var(--di-ink2);animation:dim-swap .3s both}
+.dim-bar{position:relative;width:min(300px,100%);height:8px;border-radius:8px;background:#e1e4e9;overflow:hidden}
+.dim-bar i{position:absolute;left:0;top:0;bottom:0;border-radius:8px;background-image:var(--di-shine);background-size:300% 100%;animation:dim-sheen 1.5s linear infinite}
+.dim-bar.is-ind i{width:38%;animation:dim-glide 1.3s cubic-bezier(.45,0,.25,1) infinite,dim-sheen 1.5s linear infinite}
+.dim-bar.is-done i{animation:none;background-image:none;background-color:var(--di-accent)}
+.dim-meta{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.dim-meta span{padding:4px 10px;border-radius:8px;background:#fff;border:1px solid var(--di-line);font-size:12px;color:var(--di-ink2);font-variant-numeric:tabular-nums}
+.dim-tip{min-height:20px;font-size:12.5px;color:var(--di-deep);animation:dim-swap .35s both}
+
+@keyframes dim-fade{from{opacity:0}to{opacity:1}}
+@keyframes dim-pop{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes dim-sheet{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:none}}
+@keyframes dim-pane{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
+@keyframes dim-sweep{to{--di-a:360deg}}
+@keyframes dim-float{0%,100%{transform:translateY(4px)}50%{transform:translateY(-5px)}}
+@keyframes dim-breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}
+@keyframes dim-sheen{from{background-position:0 0}to{background-position:100% 0}}
+@keyframes dim-glide{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
+@keyframes dim-draw{to{stroke-dashoffset:0}}
+@keyframes dim-burst{from{opacity:.9;transform:scale(1)}to{opacity:0;transform:scale(1.5)}}
+@keyframes dim-swap{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes dim-shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-5px)}50%{transform:translateX(4px)}75%{transform:translateX(-2px)}}
+@keyframes dim-bounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@keyframes dim-pop-in{from{transform:scale(0)}to{transform:scale(1)}}
+
+@media (max-width:520px){
+  .dim-root{padding:0;place-items:end center}
+  .dim-modal{width:100%;height:min(94vh,780px);height:min(94dvh,780px);border-radius:18px 18px 0 0;animation-name:dim-sheet}
+}
+@media (prefers-reduced-motion:reduce){
+  .dim-root *,.dim-root *::before,.dim-root *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+`;
+
+/* ---------- Teks status tiap tahap ---------- */
+
+const TIPS = {
+  csvCheck: [
+    "Memeriksa kolom, satuan, dan koordinat",
+    "Mencocokkan tag dengan pohon yang sudah terdaftar",
+    "Menghitung karbon sementara untuk pratinjau",
+  ],
+  csvSave: [
+    "Menjumlahkan karbon tiap batang per pohon",
+    "Menyimpan pohon ke peta survei",
+  ],
+  tif: ["Membaca georeferensi dan CRS", "Menghitung statistik band"],
+  lidar: ["Mengindeks point cloud", "Menyiapkan pratinjau 3D"],
 };
 
-const focusStyle = (on: boolean): CSSProperties =>
-  on ? { borderColor: P.accent, boxShadow: FOCUS_RING } : {};
+/** Nama survei/situs kadang memuat tanda "·"; di tampilan ini diganti koma agar tanpa titik. */
+const plainName = (name: string) => name.replace(/\s*[·•]\s*/g, ", ");
 
-const th: CSSProperties = {
-  textAlign: "left",
-  padding: "8px 14px",
-  background: P.canvas,
-  color: P.text2,
-  fontSize: 12,
-  fontWeight: 600,
-};
+/** Label proses dari helper upload diakhiri tanda titik/elipsis; di tampilan ini dibuang. */
+const cleanLabel = (label: string) =>
+  (label || "").replace(/[….]+\s*$/, "").trim();
 
-const td: CSSProperties = {
-  padding: "9px 14px",
-  borderTop: `1px solid ${P.hairline}`,
-  fontSize: 13,
-  color: P.text,
-};
+function formatEta(seconds: number): string {
+  if (seconds < 60) return `${seconds} dtk`;
+  return `${Math.ceil(seconds / 60)} mnt`;
+}
+
+/* ---------- Hook animasi ---------- */
+
+/** Angka yang bergerak halus menuju nilai target. */
+function useSmooth(target: number, initial: number = target) {
+  const [value, setValue] = useState(initial);
+  const current = useRef(initial);
+  useEffect(() => {
+    let raf = 0;
+    const step = () => {
+      const diff = target - current.current;
+      if (Math.abs(diff) < 0.05) {
+        current.current = target;
+        setValue(target);
+        return;
+      }
+      current.current += diff * 0.14;
+      setValue(current.current);
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+  return value;
+}
+
+/** Berganti otomatis antar teks status. */
+function useRotating(list: string[], ms = 2600) {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    setIndex(0);
+    if (list.length < 2) return;
+    const id = window.setInterval(() => setIndex((n) => n + 1), ms);
+    return () => window.clearInterval(id);
+  }, [list, ms]);
+  return list.length ? list[index % list.length] : "";
+}
+
+/* ---------- Komponen tampilan ---------- */
+
+function Button({
+  variant = "primary",
+  size = "md",
+  grow,
+  disabled,
+  onClick,
+  children,
+}: {
+  variant?: "primary" | "secondary";
+  size?: "md" | "sm";
+  grow?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={`dim-btn dim-btn-${variant} dim-btn-${size}${
+        grow ? " dim-btn-grow" : ""
+      }`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
 
 function Field({
   label,
@@ -850,12 +1130,10 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <span style={{ fontSize: 12.5, fontWeight: 600, color: P.text }}>
+    <label className="dim-field">
+      <span className="dim-label">
         {label}
-        {optional && (
-          <span style={{ fontWeight: 400, color: P.text2 }}> (opsional)</span>
-        )}
+        {optional && <i> (opsional)</i>}
       </span>
       {children}
     </label>
@@ -864,33 +1142,28 @@ function Field({
 
 function Alert({ children }: { children: ReactNode }) {
   return (
-    <div
-      role="alert"
-      style={{
-        padding: "10px 14px",
-        borderRadius: 10,
-        background: "#fbe4e1",
-        color: "#a12a1f",
-        fontSize: 13,
-        lineHeight: 1.45,
-      }}
-    >
-      {children}
+    <div role="alert" className="dim-alert">
+      <AlertCircle size={16} />
+      <span>{children}</span>
     </div>
   );
 }
 
 function Dropzone({
+  icon: Icon,
   title,
   hint,
+  meta,
   filled,
   dragging,
   disabled,
   dragHandlers,
   children,
 }: {
+  icon: LucideIcon;
   title: string;
   hint: string;
+  meta?: string;
   filled: boolean;
   dragging?: boolean;
   disabled: boolean;
@@ -901,42 +1174,26 @@ function Dropzone({
   };
   children: ReactNode;
 }) {
+  const showCheck = filled && !dragging;
   return (
     <label
       {...dragHandlers}
-      style={{
-        ...card,
-        display: "block",
-        padding: "20px 16px",
-        textAlign: "center",
-        borderColor: filled || dragging ? P.accent : P.hairline,
-        background: dragging ? "#eef5f0" : P.surface,
-        cursor: disabled ? "not-allowed" : "pointer",
-        transition: "border-color 0.15s ease, background-color 0.15s ease",
-      }}
+      className={`dim-drop${filled ? " is-filled" : ""}${
+        dragging ? " is-drag" : ""
+      }${disabled ? " is-off" : ""}`}
     >
-      <span
-        style={{
-          display: "block",
-          fontSize: 14,
-          fontWeight: 600,
-          color: disabled ? P.text2 : P.text,
-          wordBreak: "break-all",
-        }}
-      >
-        {title}
+      <span className="dim-drop-ic">
+        {showCheck ? (
+          <Check size={24} strokeWidth={2.4} />
+        ) : (
+          <Icon size={24} strokeWidth={1.8} />
+        )}
       </span>
-      <span
-        style={{
-          display: "block",
-          marginTop: 3,
-          fontSize: 12.5,
-          lineHeight: 1.45,
-          color: P.text2,
-        }}
-      >
-        {hint}
-      </span>
+      <span className="dim-drop-t">{title}</span>
+      {meta && (
+        <span className="dim-badge dim-badge-green dim-drop-m">{meta}</span>
+      )}
+      <span className="dim-drop-h">{hint}</span>
       {children}
     </label>
   );
@@ -948,24 +1205,23 @@ function Segmented({
   disabled,
   onChange,
 }: {
-  items: [string, string][];
-  value: string;
+  items: { key: ImportTab; label: string; icon: LucideIcon }[];
+  value: ImportTab;
   disabled: boolean;
-  onChange: (key: string) => void;
+  onChange: (key: ImportTab) => void;
 }) {
-  const [hoverKey, setHoverKey] = useState<string | null>(null);
+  const index = Math.max(
+    0,
+    items.findIndex((item) => item.key === value)
+  );
   return (
     <div
       role="tablist"
-      style={{
-        display: "flex",
-        gap: 2,
-        padding: 2,
-        borderRadius: 10,
-        background: P.track,
-      }}
+      className="dim-tabs"
+      style={{ "--di-i": index } as CSSProperties}
     >
-      {items.map(([key, label]) => {
+      <span className="dim-tab-ind" aria-hidden="true" />
+      {items.map(({ key, label, icon: Icon }) => {
         const selected = value === key;
         return (
           <button
@@ -974,30 +1230,10 @@ function Segmented({
             role="tab"
             aria-selected={selected}
             disabled={disabled}
+            className={`dim-tab${selected ? " is-on" : ""}`}
             onClick={() => onChange(key)}
-            onMouseEnter={() => setHoverKey(key)}
-            onMouseLeave={() => setHoverKey(null)}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              height: 32,
-              border: 0,
-              borderRadius: 8,
-              background: selected
-                ? P.surface
-                : hoverKey === key && !disabled
-                ? P.press
-                : P.track,
-              boxShadow: selected ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
-              color: selected ? P.text : P.text2,
-              fontFamily: "inherit",
-              fontSize: 12.5,
-              fontWeight: selected ? 600 : 500,
-              whiteSpace: "nowrap",
-              cursor: disabled ? "not-allowed" : "pointer",
-              transition: "background-color 0.15s ease",
-            }}
           >
+            <Icon size={15} strokeWidth={2} />
             {label}
           </button>
         );
@@ -1006,41 +1242,166 @@ function Segmented({
   );
 }
 
-/** Tahap impor berupa label status, tanpa lingkaran atau titik. */
+/** Tahap impor: label status berurutan, tahap aktif berkilau, tahap selesai diberi centang. */
 function Steps({ labels, states }: { labels: string[]; states: StepState[] }) {
   return (
-    <div
-      role="list"
-      aria-label="Tahap impor"
-      style={{ display: "flex", flexWrap: "wrap", gap: 6 }}
-    >
+    <ol className="dim-steps" aria-label="Tahap impor">
       {labels.map((label, i) => {
-        const done = states[i] === "done";
-        const active = states[i] === "active";
+        const state = states[i];
         return (
-          <span
+          <li
             key={label}
-            role="listitem"
-            aria-current={active ? "step" : undefined}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
-              height: 26,
-              padding: "0 11px",
-              borderRadius: 999,
-              background: active ? P.accent : done ? "#e3f1e8" : "#ececf0",
-              color: active ? "#ffffff" : done ? "#1e5631" : P.text2,
-              fontSize: 12.5,
-              fontWeight: 600,
-              whiteSpace: "nowrap",
-            }}
+            style={{ display: "contents" }}
+            aria-current={state === "active" ? "step" : undefined}
           >
-            {done && <Check size={13} strokeWidth={2.4} />}
-            {label}
-          </span>
+            {i > 0 && (
+              <span className="dim-chev" aria-hidden="true">
+                <ChevronRight size={12} />
+              </span>
+            )}
+            <span
+              className={`dim-step${
+                state === "done"
+                  ? " is-done"
+                  : state === "active"
+                  ? " is-active"
+                  : ""
+              }`}
+            >
+              {state === "done" && <Check size={13} strokeWidth={2.6} />}
+              {label}
+            </span>
+          </li>
         );
       })}
+    </ol>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: "green" | "blue";
+}) {
+  const shown = useSmooth(Number.isFinite(value) ? value : 0, 0);
+  return (
+    <div className={`dim-stat${tone ? ` is-${tone}` : ""}`}>
+      <div className="dim-stat-l">{label}</div>
+      <div className="dim-stat-v">{Math.round(shown)}</div>
+    </div>
+  );
+}
+
+type Stage = "upload" | "process" | "done";
+
+/** Layar proses: ikon berputar, persentase bergerak halus, teks status bergantian, lalu centang selesai. */
+function LoadingStage({
+  stage,
+  state,
+  tips,
+  doneMessage,
+  processIcon: ProcessIcon,
+  canCancel,
+  onCancel,
+}: {
+  stage: Stage;
+  state: UploadProgressState;
+  tips: string[];
+  doneMessage: string;
+  processIcon: LucideIcon;
+  canCancel: boolean;
+  onCancel: () => void;
+}) {
+  const percent = Math.max(0, Math.min(100, state.percent || 0));
+  const pct = useSmooth(stage === "done" ? 100 : percent);
+  const tip = useRotating(stage === "process" ? tips : []);
+  const label =
+    stage === "done"
+      ? doneMessage
+      : cleanLabel(state.label) ||
+        (stage === "upload" ? "Mengirim berkas ke server" : "Memproses data");
+  const remaining =
+    state.speedBps > 0 && state.totalBytes > state.loadedBytes
+      ? Math.ceil((state.totalBytes - state.loadedBytes) / state.speedBps)
+      : null;
+
+  return (
+    <div className="dim-stage" role="status" aria-live="polite">
+      <div className={`dim-orb is-${stage}`}>
+        {stage === "done" ? (
+          <svg
+            className="dim-check"
+            width="42"
+            height="42"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M5 12.5l4.5 4.5L19 7.5" />
+          </svg>
+        ) : stage === "upload" ? (
+          <UploadCloud size={38} strokeWidth={1.8} className="dim-float" />
+        ) : (
+          <ProcessIcon size={38} strokeWidth={1.8} className="dim-breathe" />
+        )}
+      </div>
+
+      {stage === "upload" && (
+        <div className="dim-pct">
+          {Math.round(pct)}
+          <small>%</small>
+        </div>
+      )}
+      {stage === "process" && (
+        <div className="dim-stage-t">Sedang memproses</div>
+      )}
+      {stage === "done" && <div className="dim-stage-t">Impor selesai</div>}
+
+      <div className="dim-stage-l" key={label}>
+        {label}
+      </div>
+
+      <div
+        className={`dim-bar${
+          stage === "process" ? " is-ind" : stage === "done" ? " is-done" : ""
+        }`}
+      >
+        <i
+          style={
+            stage === "process" ? undefined : { width: `${Math.max(pct, 3)}%` }
+          }
+        />
+      </div>
+
+      {stage === "upload" && state.totalBytes > 0 && (
+        <div className="dim-meta">
+          <span>
+            {formatBytes(state.loadedBytes)} dari{" "}
+            {formatBytes(state.totalBytes)}
+          </span>
+          {state.speedBps > 0 && <span>{formatBytes(state.speedBps)}/dtk</span>}
+          {remaining !== null && <span>sisa {formatEta(remaining)}</span>}
+        </div>
+      )}
+
+      {stage === "process" && tip && (
+        <div className="dim-tip" key={tip}>
+          {tip}
+        </div>
+      )}
+
+      {canCancel && stage !== "done" && (
+        <Button variant="secondary" size="sm" onClick={onCancel}>
+          Batalkan
+        </Button>
+      )}
     </div>
   );
 }
@@ -1070,7 +1431,6 @@ function SpeciesEditor({
   const [onlyEmpty, setOnlyEmpty] = useState(false);
   const [filter, setFilter] = useState("");
   const [limit, setLimit] = useState(50);
-  const [focused, setFocused] = useState<string | null>(null);
 
   const total = table.records.length;
   const q = filter.trim().toLowerCase();
@@ -1124,58 +1484,36 @@ function SpeciesEditor({
   const allIndices = table.records.map((_, i) => i);
 
   return (
-    <div style={card}>
-      <div style={{ padding: "12px 14px 0" }}>
-        <div style={{ fontSize: 14, fontWeight: 600, color: P.text }}>
+    <div className="dim-card">
+      <div className="dim-pad" style={{ paddingBottom: 0 }}>
+        <div className="dim-card-h">
+          <Leaf size={16} />
           Edit spesies
         </div>
-        <div
-          style={{
-            marginTop: 2,
-            fontSize: 12.5,
-            lineHeight: 1.45,
-            color: P.text2,
-          }}
-        >
+        <p className="dim-muted" style={{ marginTop: 4 }}>
           Atur satu spesies untuk semua baris, atau centang beberapa baris
           (misalnya semua batang dari satu tanaman). Setiap baris juga bisa
           diubah sendiri.
-        </div>
+        </p>
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-          padding: "12px 14px",
-        }}
-      >
+      <div className="dim-sp-tools">
         <input
+          className="dim-input"
           list="import-species-options"
           value={bulk}
           disabled={busy}
           onChange={(e) => setBulk(e.target.value)}
-          onFocus={() => setFocused("bulk")}
-          onBlur={() => setFocused(null)}
           placeholder="Nama spesies, contoh: Calophyllum inophyllum"
           aria-label="Nama spesies yang diterapkan"
-          style={{ ...inputBase, ...focusStyle(focused === "bulk") }}
         />
         <datalist id="import-species-options">
           {knownSpecies.map((s) => (
             <option key={s} value={s} />
           ))}
         </datalist>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: 8,
-          }}
-        >
-          <Btn
+        <div className="dim-sp-acts">
+          <Button
             size="sm"
             variant="primary"
             disabled={!value || busy}
@@ -1186,77 +1524,45 @@ function SpeciesEditor({
             }
           >
             Terapkan ke semua ({total})
-          </Btn>
-          <Btn
+          </Button>
+          <Button
             size="sm"
             variant="secondary"
             disabled={!value || selected.size === 0 || busy}
             onClick={() => setMany(Array.from(selected))}
           >
             Terapkan ke {selected.size} dipilih
-          </Btn>
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              fontSize: 12.5,
-              color: P.text2,
-              cursor: "pointer",
-            }}
-          >
+          </Button>
+          <label className="dim-check-l">
             <input
               type="checkbox"
               checked={onlyEmpty}
               disabled={busy}
               onChange={(e) => setOnlyEmpty(e.target.checked)}
-              style={{ margin: 0, accentColor: P.accent }}
             />
             Hanya yang masih kosong
           </label>
         </div>
         <input
+          className="dim-input"
           value={filter}
           disabled={busy}
           onChange={(e) => {
             setFilter(e.target.value);
             setLimit(50);
           }}
-          onFocus={() => setFocused("filter")}
-          onBlur={() => setFocused(null)}
           placeholder="Cari tag, plot, atau spesies"
           aria-label="Cari baris"
-          style={{ ...inputBase, ...focusStyle(focused === "filter") }}
         />
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          padding: "8px 14px",
-          background: P.canvas,
-          borderTop: `1px solid ${P.hairline}`,
-          fontSize: 12.5,
-          color: P.text2,
-        }}
-      >
-        <label
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            cursor: "pointer",
-          }}
-        >
+      <div className="dim-sp-bar">
+        <label className="dim-check-l">
           <input
             type="checkbox"
             checked={allMatchedSelected}
             disabled={busy || matches.length === 0}
             onChange={toggleMatches}
-            style={{ margin: 0, accentColor: P.accent }}
           />
           Pilih semua yang cocok
         </label>
@@ -1265,17 +1571,9 @@ function SpeciesEditor({
         </span>
       </div>
 
-      <div
-        style={{
-          maxHeight: 260,
-          overflowY: "auto",
-          overscrollBehavior: "contain",
-        }}
-      >
+      <div className="dim-sp-list">
         {shown.length === 0 && (
-          <div style={{ padding: "16px 14px", fontSize: 13, color: P.text2 }}>
-            Tidak ada baris yang cocok.
-          </div>
+          <div className="dim-sp-empty">Tidak ada baris yang cocok.</div>
         )}
         {shown.map((i) => {
           const rec = table.records[i];
@@ -1290,15 +1588,7 @@ function SpeciesEditor({
           return (
             <div
               key={i}
-              style={{
-                display: "grid",
-                gridTemplateColumns: "auto minmax(0, 1fr) minmax(0, 1.5fr)",
-                alignItems: "center",
-                gap: 10,
-                padding: "8px 14px",
-                borderTop: `1px solid ${P.hairline}`,
-                background: P.surface,
-              }}
+              className={`dim-sp-row${selected.has(i) ? " is-sel" : ""}`}
             >
               <input
                 type="checkbox"
@@ -1306,36 +1596,18 @@ function SpeciesEditor({
                 disabled={busy}
                 onChange={() => toggleOne(i)}
                 aria-label={`Pilih ${rec.tag}`}
-                style={{ margin: 0, accentColor: P.accent }}
               />
               <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    minWidth: 0,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: P.text,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {rec.tag}
-                  </span>
-                  {changed && <Pill tone="amber">Diubah</Pill>}
+                <div className="dim-sp-tag">
+                  <span>{rec.tag}</span>
+                  {changed && (
+                    <span className="dim-badge dim-badge-amber">Diubah</span>
+                  )}
                 </div>
-                {meta && (
-                  <div style={{ fontSize: 12, color: P.text2 }}>{meta}</div>
-                )}
+                {meta && <div className="dim-sp-meta">{meta}</div>}
               </div>
               <input
+                className="dim-input is-sm"
                 list="import-species-options"
                 value={draft[i] || ""}
                 disabled={busy}
@@ -1344,76 +1616,51 @@ function SpeciesEditor({
                   next[i] = e.target.value;
                   onDraft(next);
                 }}
-                onFocus={() => setFocused(`row-${i}`)}
-                onBlur={() => setFocused(null)}
                 placeholder="Belum ada spesies"
                 aria-label={`Spesies ${rec.tag}`}
-                style={{
-                  ...inputBase,
-                  height: 32,
-                  fontSize: 13,
-                  ...focusStyle(focused === `row-${i}`),
-                }}
               />
             </div>
           );
         })}
         {matches.length > shown.length && (
-          <div
-            style={{
-              padding: "10px 14px",
-              borderTop: `1px solid ${P.hairline}`,
-              textAlign: "center",
-            }}
-          >
-            <Btn
+          <div className="dim-sp-more">
+            <Button
               size="sm"
               variant="secondary"
               onClick={() => setLimit((n) => n + 50)}
             >
               Tampilkan 50 baris lagi
-            </Btn>
+            </Button>
           </div>
         )}
       </div>
 
       {dirtyCount > 0 && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 8,
-            padding: "10px 14px",
-            background: P.canvas,
-            borderTop: `1px solid ${P.hairline}`,
-          }}
-        >
-          <span style={{ fontSize: 12.5, color: P.text }}>
-            {dirtyCount} baris diubah, belum diterapkan
-          </span>
-          <span style={{ display: "inline-flex", gap: 8 }}>
-            <Btn
+        <div className="dim-sp-dirty">
+          <span>{dirtyCount} baris diubah, belum diterapkan</span>
+          <span>
+            <Button
               size="sm"
               variant="secondary"
               disabled={busy}
               onClick={() => onDraft(table.records.map((r) => r.species || ""))}
             >
               Batalkan
-            </Btn>
-            <Btn size="sm" variant="primary" disabled={busy} onClick={onApply}>
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={onApply}
+            >
               Terapkan perubahan
-            </Btn>
+            </Button>
           </span>
         </div>
       )}
     </div>
   );
 }
-
-/** Nama survei/situs kadang memuat tanda "·"; di tampilan ini diganti koma agar tanpa titik. */
-const plainName = (name: string) => name.replace(/\s*[·•]\s*/g, ", ");
 
 export default function DataImportModal({
   site,
@@ -1427,9 +1674,9 @@ export default function DataImportModal({
   onSaved: (message: string) => void;
 }) {
   const [tab, setTab] = useState<ImportTab>("csv");
-  const [focusedField, setFocusedField] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [importDone, setImportDone] = useState(false);
+  const [doneMessage, setDoneMessage] = useState("");
 
   const activeXhrRef = useRef<XMLHttpRequest | null>(null);
   const [uploadState, setUploadState] =
@@ -1486,8 +1733,9 @@ export default function DataImportModal({
 
   // Tampilkan tahap "Selesai" sebentar sebelum modal ditutup
   function finishImport(message: string) {
+    setDoneMessage(message);
     setImportDone(true);
-    window.setTimeout(() => onSaved(message), 900);
+    window.setTimeout(() => onSaved(message), 1400);
   }
 
   function runPreview(file: File, label: string) {
@@ -1656,6 +1904,70 @@ export default function DataImportModal({
     }
   }
 
+  // Pemilihan berkas (dipakai oleh input dan oleh drag and drop)
+  function pickTif(f: File | null) {
+    setTifError("");
+    if (!f) {
+      setTifFile(null);
+      return;
+    }
+    if (!/\.tiff?$/i.test(f.name)) {
+      setTifFile(null);
+      setTifError("Format berkas harus .tif atau .tiff.");
+      return;
+    }
+    if (f.size > MAX_UPLOAD_BYTES) {
+      setTifFile(null);
+      setTifError(
+        `Ukuran GeoTIFF (${formatBytes(f.size)}) melebihi batas maksimal 5 GiB.`
+      );
+      return;
+    }
+    setTifFile(f);
+    if (!layerName) {
+      setLayerName(f.name.replace(/\.[^.]+$/, ""));
+    }
+  }
+
+  function pickLidar(f: File | null) {
+    setLidarError("");
+    if (!f) {
+      setLidarFile(null);
+      return;
+    }
+    if (!/\.(las|laz|csv)$/i.test(f.name)) {
+      setLidarFile(null);
+      setLidarError("Format berkas harus .las, .laz, atau .csv.");
+      return;
+    }
+    if (f.size > MAX_UPLOAD_BYTES) {
+      setLidarFile(null);
+      setLidarError(
+        `Ukuran LiDAR (${formatBytes(f.size)}) melebihi batas maksimal 5 GiB.`
+      );
+      return;
+    }
+    setLidarFile(f);
+    if (!scanName) {
+      setScanName(f.name.replace(/\.[^.]+$/, ""));
+    }
+  }
+
+  const dropHandlers = (onFile: (file: File) => void) => ({
+    onDragOver: (e: DragEvent) => {
+      e.preventDefault();
+      if (!isBusy) setDragActive(true);
+    },
+    onDragLeave: () => setDragActive(false),
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      setDragActive(false);
+      if (isBusy) return;
+      const dropped = e.dataTransfer.files?.[0] ?? null;
+      if (dropped) onFile(dropped);
+    },
+  });
+
   const previewErrors: any[] = Array.isArray(preview?.errors)
     ? preview.errors
     : [];
@@ -1704,597 +2016,519 @@ export default function DataImportModal({
       : ["active", "pending", "pending"]
     : null;
 
-  const tabItems: [ImportTab, string][] = [
-    ["csv", "Excel / CSV Pohon"],
-    ["multispectral", "GeoTIFF (.tiff)"],
-    ["lidar", "LiDAR 3D"],
+  const tabItems: { key: ImportTab; label: string; icon: LucideIcon }[] = [
+    { key: "csv", label: "Excel / CSV", icon: FileSpreadsheet },
+    { key: "multispectral", label: "GeoTIFF", icon: Layers },
+    { key: "lidar", label: "LiDAR 3D", icon: Box },
   ];
 
-  const fieldFocus = (name: string) => focusStyle(focusedField === name);
-  const focusProps = (name: string) => ({
-    onFocus: () => setFocusedField(name),
-    onBlur: () => setFocusedField(null),
-  });
+  // Layar proses menutupi isi modal selama unggah, pemrosesan, dan saat selesai
+  const stage: Stage | null = importDone
+    ? "done"
+    : csvCommitBusy || uploadState.phase === "processing"
+    ? "process"
+    : isUploading
+    ? "upload"
+    : null;
+
+  const processIcon: LucideIcon =
+    tab === "csv" ? Leaf : tab === "multispectral" ? Layers : Box;
+  const tips =
+    tab === "csv"
+      ? csvCommitBusy
+        ? TIPS.csvSave
+        : TIPS.csvCheck
+      : tab === "multispectral"
+      ? TIPS.tif
+      : TIPS.lidar;
 
   return (
     <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(0, 0, 0, 0.28)",
-        WebkitBackdropFilter: "blur(6px)",
-        backdropFilter: "blur(6px)",
-        display: "grid",
-        placeItems: "center",
-        padding: 16,
-        zIndex: 60,
-        fontFamily: t.font,
-      }}
+      className="dim-root"
+      style={{ fontFamily: t.font, "--di-accent": P.accent } as CSSProperties}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isBusy) onClose();
       }}
     >
+      <style>{MODAL_CSS}</style>
       <div
+        className="dim-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="import-modal-title"
-        style={{
-          width: "100%",
-          maxWidth: 520,
-          maxHeight: "88vh",
-          display: "flex",
-          flexDirection: "column",
-          borderRadius: 10,
-          border: "1px solid #d9dce1",
-          background: "#ffffff",
-          boxShadow: "0 10px 30px rgba(0, 0, 0, 0.2)",
-          overflow: "hidden",
-        }}
       >
-        {/* Header */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: 12,
-            flex: "none",
-            padding: "10px 12px",
-            background: "#f3f4f6",
-            borderBottom: "1px solid #d9dce1",
-          }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <h2
-              id="import-modal-title"
-              style={{
-                margin: 0,
-                fontSize: 14,
-                fontWeight: 600,
-                letterSpacing: -0.1,
-                color: "#1f2937",
-              }}
-            >
-              Impor Data
-            </h2>
-            <div
-              style={{
-                marginTop: 2,
-                fontSize: 11,
-                color: "#6b7280",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              }}
-            >
-              Survei {plainName(survey.name)} di {plainName(site.name)}
+        {/* Header, tab, dan tahap impor */}
+        <div className="dim-top">
+          <div className="dim-head">
+            <span className="dim-head-ic">
+              <UploadCloud size={19} strokeWidth={1.9} />
+            </span>
+            <div className="dim-head-tx">
+              <h2 id="import-modal-title" className="dim-title">
+                Impor Data
+              </h2>
+              <div className="dim-sub">
+                Survei {plainName(survey.name)} di {plainName(site.name)}
+              </div>
             </div>
+            {isBusy ? (
+              <span className="dim-x-gap" />
+            ) : (
+              <button
+                type="button"
+                className="dim-x"
+                title="Tutup"
+                aria-label="Tutup"
+                onClick={onClose}
+              >
+                <X size={17} />
+              </button>
+            )}
           </div>
-          {isBusy ? (
-            <span style={{ width: 36, flex: "none" }} />
-          ) : (
-            <IconButton title="Tutup" onClick={onClose}>
-              <X size={16} />
-            </IconButton>
-          )}
-        </div>
 
-        {/* Tab */}
-        <div
-          style={{ flex: "none", padding: "0 16px 12px", background: P.canvas }}
-        >
           <Segmented
             items={tabItems}
             value={tab}
             disabled={isBusy}
-            onChange={(key) => setTab(key as ImportTab)}
+            onChange={(key) => {
+              setTab(key);
+              setDragActive(false);
+            }}
+          />
+
+          <Steps
+            labels={stepLabels}
+            states={stepStates ?? ["pending", "pending", "pending"]}
           />
         </div>
 
         {/* Konten */}
-        <div
-          style={{
-            flex: "1 1 auto",
-            minHeight: 0,
-            padding: "0 16px 16px",
-            overflowY: "auto",
-            overscrollBehavior: "contain",
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr)",
-            gridAutoRows: "max-content",
-            alignContent: "start",
-            gap: 12,
-          }}
-        >
-          <UploadProgressBar
-            state={uploadState}
-            onCancel={() => activeXhrRef.current?.abort()}
-          />
-
-          {stepStates && <Steps labels={stepLabels} states={stepStates} />}
-
-          {tab === "csv" && (
-            <>
-              <Dropzone
-                title={
-                  csvFile
-                    ? `${csvFile.name} (${formatBytes(csvFile.size)})`
-                    : "Pilih atau seret berkas Excel (.xlsx), CSV, atau GeoJSON"
-                }
-                hint="Otomatis konversi Excel, UTM → Lat/Lon, keliling → DBH & tag duplikat"
-                filled={Boolean(csvFile)}
-                dragging={dragActive}
-                disabled={isBusy}
-                dragHandlers={{
-                  onDragOver: (e) => {
-                    e.preventDefault();
-                    if (!isBusy) setDragActive(true);
-                  },
-                  onDragLeave: () => setDragActive(false),
-                  onDrop: (e) => {
-                    e.preventDefault();
-                    setDragActive(false);
-                    if (isBusy) return;
-                    const dropped = e.dataTransfer.files?.[0] ?? null;
-                    if (dropped) handleCsvSelected(dropped);
-                  },
-                }}
-              >
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.ods,.csv,.geojson,.json"
-                  disabled={isBusy}
-                  onChange={(e) =>
-                    handleCsvSelected(e.target.files?.[0] ?? null)
-                  }
-                  style={{ display: "none" }}
-                />
-              </Dropzone>
-
-              {conversionNotes.length > 0 && (
-                <div style={{ ...card, padding: "12px 14px" }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: P.text }}>
-                    Konversi otomatis
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 2,
-                      fontSize: 12.5,
-                      lineHeight: 1.5,
-                      color: P.text2,
-                    }}
+        <div className="dim-bodywrap">
+          <div className="dim-body">
+            <div className="dim-pane" key={tab}>
+              {tab === "csv" && (
+                <>
+                  <Dropzone
+                    icon={FileSpreadsheet}
+                    title={
+                      csvFile
+                        ? csvFile.name
+                        : "Pilih atau seret berkas data pohon"
+                    }
+                    meta={csvFile ? formatBytes(csvFile.size) : undefined}
+                    hint={
+                      csvFile
+                        ? "Klik atau seret untuk mengganti berkas"
+                        : "Excel (.xlsx), CSV, atau GeoJSON. Konversi UTM, keliling, dan tag duplikat berjalan otomatis."
+                    }
+                    filled={Boolean(csvFile)}
+                    dragging={dragActive}
+                    disabled={isBusy}
+                    dragHandlers={dropHandlers(handleCsvSelected)}
                   >
-                    {conversionNotes.join(", ")}
-                  </div>
-                </div>
-              )}
-
-              {csvError && <Alert>{csvError}</Alert>}
-
-              {preview && (
-                <div style={card}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: "10px 14px",
-                    }}
-                  >
-                    <span
-                      style={{ fontSize: 13.5, fontWeight: 600, color: P.text }}
-                    >
-                      {preview.valid_rows ?? previewRows.length} baris valid
-                      <span style={{ fontWeight: 400, color: P.text2 }}>
-                        {" "}
-                        · {newTreesCount} pohon baru · {remeasureCount}{" "}
-                        pengukuran ulang
-                      </span>
-                    </span>
-                    {previewErrors.length > 0 ? (
-                      <Pill tone="red">{previewErrors.length} galat</Pill>
-                    ) : (
-                      <Pill tone="green">Tidak ada galat</Pill>
-                    )}
-                  </div>
-
-                  {remeasureCount > 0 && (
-                    <div
-                      style={{
-                        padding: "0 14px 10px",
-                        fontSize: 12.5,
-                        lineHeight: 1.5,
-                        color: P.text2,
+                    <input
+                      className="dim-sr"
+                      type="file"
+                      accept=".xlsx,.xls,.ods,.csv,.geojson,.json"
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        e.currentTarget.value = "";
+                        handleCsvSelected(f);
                       }}
-                    >
-                      Pohon yang sudah terdaftar di lokasi ini hanya mendapat
-                      pengukuran baru (DBH, tinggi, kondisi) untuk survei ini.
-                      Tag, lokasi, dan spesiesnya tidak diubah.
+                    />
+                  </Dropzone>
+
+                  {conversionNotes.length > 0 && (
+                    <div className="dim-card dim-pad dim-enter">
+                      <div className="dim-card-h">
+                        <RefreshCw size={15} />
+                        Konversi otomatis
+                      </div>
+                      <div className="dim-chips">
+                        {conversionNotes.map((note, i) => (
+                          <span
+                            key={note}
+                            className="dim-chip"
+                            style={{
+                              animationDelay: `${Math.min(i, 8) * 40}ms`,
+                            }}
+                          >
+                            {note}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
 
-                  {previewErrors.length > 0 && (
-                    <div
-                      style={{
-                        maxHeight: 96,
-                        overflowY: "auto",
-                        padding: "8px 14px",
-                        background: "#fbe4e1",
-                        color: "#a12a1f",
-                        fontSize: 12.5,
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      {previewErrors.slice(0, 10).map((err: any, i: number) => (
-                        <div key={i}>
-                          Baris {err.row}: {err.message}
+                  {csvError && <Alert>{csvError}</Alert>}
+
+                  {preview && (
+                    <div className="dim-card dim-enter">
+                      <div className="dim-card-top">
+                        <div className="dim-card-h">
+                          {previewErrors.length > 0 ? (
+                            <AlertCircle size={16} />
+                          ) : (
+                            <Check size={16} strokeWidth={2.4} />
+                          )}
+                          Hasil pemeriksaan
                         </div>
-                      ))}
+                        {previewErrors.length > 0 ? (
+                          <span className="dim-badge dim-badge-red">
+                            {previewErrors.length} galat
+                          </span>
+                        ) : (
+                          <span className="dim-badge dim-badge-green">
+                            Tidak ada galat
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="dim-stats">
+                        <StatTile
+                          label="Baris valid"
+                          value={preview.valid_rows ?? previewRows.length}
+                        />
+                        <StatTile
+                          label="Pohon baru"
+                          value={newTreesCount}
+                          tone="green"
+                        />
+                        <StatTile
+                          label="Ukur ulang"
+                          value={remeasureCount}
+                          tone="blue"
+                        />
+                      </div>
+
+                      {remeasureCount > 0 && (
+                        <div className="dim-note">
+                          <Info size={14} />
+                          <span>
+                            Pohon yang sudah terdaftar di lokasi ini hanya
+                            mendapat pengukuran baru (DBH, tinggi, kondisi)
+                            untuk survei ini. Tag, lokasi, dan spesiesnya tidak
+                            diubah.
+                          </span>
+                        </div>
+                      )}
+
+                      {previewErrors.length > 0 && (
+                        <div className="dim-errs">
+                          {previewErrors
+                            .slice(0, 10)
+                            .map((err: any, i: number) => (
+                              <div key={i}>
+                                Baris {err.row}: {err.message}
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
+                      {previewRows.length > 0 && (
+                        <div className="dim-tablewrap">
+                          <table className="dim-table">
+                            <thead>
+                              <tr>
+                                <th>Tag</th>
+                                <th>Status</th>
+                                <th>Spesies</th>
+                                <th>DBH</th>
+                                <th>Karbon</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {previewRows
+                                .slice(0, 6)
+                                .map((r: any, idx: number) => {
+                                  const tree = r.tree || r;
+                                  const obs = r.observation || {};
+                                  return (
+                                    <tr key={idx}>
+                                      <td style={{ fontWeight: 600 }}>
+                                        {tree.tag}
+                                      </td>
+                                      <td>
+                                        {r.kind === "remeasure" ? (
+                                          <span className="dim-badge dim-badge-blue">
+                                            Ukur ulang
+                                          </span>
+                                        ) : (
+                                          <span className="dim-badge dim-badge-green">
+                                            Baru
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td>{tree.species || "Belum ada"}</td>
+                                      <td>{obs.dbh_cm ?? "Belum ada"}</td>
+                                      <td>
+                                        {r.carbon_kg != null
+                                          ? `${r.carbon_kg} kg`
+                                          : "Belum ada"}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {previewRows.length > 0 && (
-                    <div style={{ overflowX: "auto" }}>
-                      <table
-                        style={{ width: "100%", borderCollapse: "collapse" }}
-                      >
-                        <thead>
-                          <tr>
-                            <th style={th}>Tag</th>
-                            <th style={th}>Status</th>
-                            <th style={th}>Spesies</th>
-                            <th style={th}>DBH</th>
-                            <th style={th}>Karbon</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {previewRows
-                            .slice(0, 6)
-                            .map((r: any, idx: number) => {
-                              const tree = r.tree || r;
-                              const obs = r.observation || {};
-                              return (
-                                <tr key={idx}>
-                                  <td style={{ ...td, fontWeight: 600 }}>
-                                    {tree.tag}
-                                  </td>
-                                  <td style={td}>
-                                    {r.kind === "remeasure" ? (
-                                      <Pill tone="blue">Ukur ulang</Pill>
-                                    ) : (
-                                      <Pill tone="green">Baru</Pill>
-                                    )}
-                                  </td>
-                                  <td style={td}>
-                                    {tree.species || "Belum ada"}
-                                  </td>
-                                  <td style={td}>
-                                    {obs.dbh_cm ?? "Belum ada"}
-                                  </td>
-                                  <td style={td}>
-                                    {r.carbon_kg != null
-                                      ? `${r.carbon_kg} kg`
-                                      : "Belum ada"}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                        </tbody>
-                      </table>
+                  {preview && csvTable && csvTable.records.length > 0 && (
+                    <div className="dim-enter">
+                      <SpeciesEditor
+                        key={editorKey}
+                        table={csvTable}
+                        draft={speciesDraft}
+                        dirtyCount={speciesDirtyCount}
+                        busy={isBusy}
+                        onDraft={setSpeciesDraft}
+                        onApply={applySpeciesEdits}
+                      />
                     </div>
                   )}
-                </div>
+
+                  {preview && !csvTable && (
+                    <p className="dim-muted" style={{ margin: "0 4px" }}>
+                      Edit spesies tersedia untuk berkas Excel atau CSV.
+                    </p>
+                  )}
+                </>
               )}
 
-              {preview && csvTable && csvTable.records.length > 0 && (
-                <SpeciesEditor
-                  key={editorKey}
-                  table={csvTable}
-                  draft={speciesDraft}
-                  dirtyCount={speciesDirtyCount}
-                  busy={isBusy}
-                  onDraft={setSpeciesDraft}
-                  onApply={applySpeciesEdits}
-                />
-              )}
-
-              {preview && !csvTable && (
-                <p
-                  style={{
-                    margin: "0 4px",
-                    fontSize: 12.5,
-                    lineHeight: 1.5,
-                    color: P.text2,
-                  }}
-                >
-                  Edit spesies tersedia untuk berkas Excel atau CSV.
-                </p>
-              )}
-            </>
-          )}
-
-          {tab === "multispectral" && (
-            <>
-              <Dropzone
-                title={
-                  tifFile
-                    ? `${tifFile.name} (${formatBytes(tifFile.size)})`
-                    : "Pilih berkas GeoTIFF (.tif / .tiff)"
-                }
-                hint="Maks. 5 GiB"
-                filled={Boolean(tifFile)}
-                disabled={isBusy}
-              >
-                <input
-                  type="file"
-                  accept=".tif,.tiff,image/tiff"
-                  disabled={isBusy}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null;
-                    setTifError("");
-                    if (f && f.size > MAX_UPLOAD_BYTES) {
-                      setTifFile(null);
-                      setTifError(
-                        `Ukuran GeoTIFF (${formatBytes(
-                          f.size
-                        )}) melebihi batas maksimal 5 GiB.`
-                      );
-                      e.currentTarget.value = "";
-                      return;
+              {tab === "multispectral" && (
+                <>
+                  <Dropzone
+                    icon={Layers}
+                    title={
+                      tifFile ? tifFile.name : "Pilih atau seret berkas GeoTIFF"
                     }
-                    setTifFile(f);
-                    if (f && !layerName) {
-                      setLayerName(f.name.replace(/\.[^.]+$/, ""));
+                    meta={tifFile ? formatBytes(tifFile.size) : undefined}
+                    hint={
+                      tifFile
+                        ? "Klik atau seret untuk mengganti berkas"
+                        : "Format .tif atau .tiff, maksimal 5 GiB"
                     }
-                  }}
-                  style={{ display: "none" }}
-                />
-              </Dropzone>
-
-              <div style={{ ...card, padding: 14 }}>
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
-                >
-                  <Field label="Nama Layer">
-                    <input
-                      value={layerName}
-                      disabled={isBusy}
-                      onChange={(e) => setLayerName(e.target.value)}
-                      {...focusProps("layerName")}
-                      placeholder="Ortomosaik Multispektral"
-                      style={{ ...inputBase, ...fieldFocus("layerName") }}
-                    />
-                  </Field>
-
-                  <Field label="Komposit Band">
-                    <select
-                      value={composite}
-                      disabled={isBusy}
-                      onChange={(e) => setComposite(e.target.value)}
-                      {...focusProps("composite")}
-                      style={{ ...inputBase, ...fieldFocus("composite") }}
-                    >
-                      <option value="auto">
-                        Otomatis (deteksi band GeoTIFF)
-                      </option>
-                      <option value="rgb">True Color (RGB: R-G-B)</option>
-                      <option value="false_color">
-                        False Color (Red-Green-Red Edge)
-                      </option>
-                      <option value="cir">Color Infrared (NIR-R-G)</option>
-                      <option value="ndvi">Indeks Vegetasi (NDVI)</option>
-                      <option value="ndre">Red-Edge (NDRE)</option>
-                      <option value="gray">Grayscale (Band 1)</option>
-                    </select>
-                  </Field>
-                  <p
-                    style={{
-                      margin: "-4px 0 2px",
-                      color: P.text2,
-                      fontSize: 12,
-                      lineHeight: 1.5,
-                    }}
+                    filled={Boolean(tifFile)}
+                    dragging={dragActive}
+                    disabled={isBusy}
+                    dragHandlers={dropHandlers(pickTif)}
                   >
-                    Mode otomatis membaca deskripsi band GeoTIFF. Pilih komposit
-                    lain jika ingin mengubah tampilan secara manual.
-                  </p>
-
-                  <Field label="CRS Sumber" optional>
                     <input
-                      value={crs}
+                      className="dim-sr"
+                      type="file"
+                      accept=".tif,.tiff,image/tiff"
                       disabled={isBusy}
-                      onChange={(e) => setCrs(e.target.value)}
-                      {...focusProps("crs")}
-                      placeholder="Otomatis dari tag GeoTIFF / EPSG:32749"
-                      style={{ ...inputBase, ...fieldFocus("crs") }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        e.currentTarget.value = "";
+                        pickTif(f);
+                      }}
                     />
-                  </Field>
-                </div>
-              </div>
+                  </Dropzone>
 
-              {tifError && <Alert>{tifError}</Alert>}
-            </>
-          )}
+                  <div className="dim-card dim-pad">
+                    <div className="dim-fields">
+                      <Field label="Nama Layer">
+                        <input
+                          className="dim-input"
+                          value={layerName}
+                          disabled={isBusy}
+                          onChange={(e) => setLayerName(e.target.value)}
+                          placeholder="Ortomosaik Multispektral"
+                        />
+                      </Field>
 
-          {tab === "lidar" && (
-            <>
-              <Dropzone
-                title={
-                  lidarFile
-                    ? `${lidarFile.name} (${formatBytes(lidarFile.size)})`
-                    : "Pilih berkas LiDAR (.las, .laz, .csv)"
-                }
-                hint="Maks. 5 GiB"
-                filled={Boolean(lidarFile)}
-                disabled={isBusy}
-              >
-                <input
-                  type="file"
-                  accept=".las,.laz,.csv"
-                  disabled={isBusy}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null;
-                    setLidarError("");
-                    if (f && f.size > MAX_UPLOAD_BYTES) {
-                      setLidarFile(null);
-                      setLidarError(
-                        `Ukuran LiDAR (${formatBytes(
-                          f.size
-                        )}) melebihi batas maksimal 5 GiB.`
-                      );
-                      e.currentTarget.value = "";
-                      return;
-                    }
-                    setLidarFile(f);
-                    if (f && !scanName) {
-                      setScanName(f.name.replace(/\.[^.]+$/, ""));
-                    }
-                  }}
-                  style={{ display: "none" }}
-                />
-              </Dropzone>
+                      <Field label="Komposit Band">
+                        <select
+                          className="dim-input"
+                          value={composite}
+                          disabled={isBusy}
+                          onChange={(e) => setComposite(e.target.value)}
+                        >
+                          <option value="auto">
+                            Otomatis (deteksi band GeoTIFF)
+                          </option>
+                          <option value="rgb">True Color (RGB: R-G-B)</option>
+                          <option value="false_color">
+                            False Color (Red-Green-Red Edge)
+                          </option>
+                          <option value="cir">Color Infrared (NIR-R-G)</option>
+                          <option value="ndvi">Indeks Vegetasi (NDVI)</option>
+                          <option value="ndre">Red-Edge (NDRE)</option>
+                          <option value="gray">Grayscale (Band 1)</option>
+                        </select>
+                      </Field>
+                      <p className="dim-muted" style={{ marginTop: -6 }}>
+                        Mode otomatis membaca deskripsi band GeoTIFF. Pilih
+                        komposit lain jika ingin mengubah tampilan secara
+                        manual.
+                      </p>
 
-              <div style={{ ...card, padding: 14 }}>
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
-                >
-                  <Field label="Nama Pemindaian">
-                    <input
-                      value={scanName}
-                      disabled={isBusy}
-                      onChange={(e) => setScanName(e.target.value)}
-                      {...focusProps("scanName")}
-                      placeholder="Contoh: LiDAR Blok A"
-                      style={{ ...inputBase, ...fieldFocus("scanName") }}
-                    />
-                  </Field>
-
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 120px",
-                      gap: 10,
-                    }}
-                  >
-                    <Field label="Sistem Koordinat">
-                      <select
-                        value={coordState}
-                        disabled={isBusy}
-                        onChange={(e) =>
-                          setCoordState(
-                            e.target.value as "referenced" | "local"
-                          )
-                        }
-                        {...focusProps("coordState")}
-                        style={{ ...inputBase, ...fieldFocus("coordState") }}
-                      >
-                        <option value="referenced">Tereferensi (CRS)</option>
-                        <option value="local">Koordinat Lokal</option>
-                      </select>
-                    </Field>
-
-                    <Field label="Satuan">
-                      <select
-                        value={lidarUnits}
-                        disabled={isBusy}
-                        onChange={(e) => setLidarUnits(e.target.value)}
-                        {...focusProps("lidarUnits")}
-                        style={{ ...inputBase, ...fieldFocus("lidarUnits") }}
-                      >
-                        <option value="m">Meter (m)</option>
-                        <option value="ft">Feet (ft)</option>
-                      </select>
-                    </Field>
+                      <Field label="CRS Sumber" optional>
+                        <input
+                          className="dim-input"
+                          value={crs}
+                          disabled={isBusy}
+                          onChange={(e) => setCrs(e.target.value)}
+                          placeholder="Otomatis dari tag GeoTIFF / EPSG:32749"
+                        />
+                      </Field>
+                    </div>
                   </div>
 
-                  {coordState === "referenced" && (
-                    <Field label="Kode CRS">
-                      <input
-                        value={lidarCrs}
-                        disabled={isBusy}
-                        onChange={(e) => setLidarCrs(e.target.value)}
-                        {...focusProps("lidarCrs")}
-                        placeholder="EPSG:32749"
-                        style={{ ...inputBase, ...fieldFocus("lidarCrs") }}
-                      />
-                    </Field>
-                  )}
-                </div>
-              </div>
+                  {tifError && <Alert>{tifError}</Alert>}
+                </>
+              )}
 
-              {lidarError && <Alert>{lidarError}</Alert>}
-            </>
+              {tab === "lidar" && (
+                <>
+                  <Dropzone
+                    icon={Box}
+                    title={
+                      lidarFile
+                        ? lidarFile.name
+                        : "Pilih atau seret berkas LiDAR"
+                    }
+                    meta={lidarFile ? formatBytes(lidarFile.size) : undefined}
+                    hint={
+                      lidarFile
+                        ? "Klik atau seret untuk mengganti berkas"
+                        : "Format .las, .laz, atau .csv, maksimal 5 GiB"
+                    }
+                    filled={Boolean(lidarFile)}
+                    dragging={dragActive}
+                    disabled={isBusy}
+                    dragHandlers={dropHandlers(pickLidar)}
+                  >
+                    <input
+                      className="dim-sr"
+                      type="file"
+                      accept=".las,.laz,.csv"
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        e.currentTarget.value = "";
+                        pickLidar(f);
+                      }}
+                    />
+                  </Dropzone>
+
+                  <div className="dim-card dim-pad">
+                    <div className="dim-fields">
+                      <Field label="Nama Pemindaian">
+                        <input
+                          className="dim-input"
+                          value={scanName}
+                          disabled={isBusy}
+                          onChange={(e) => setScanName(e.target.value)}
+                          placeholder="Contoh: LiDAR Blok A"
+                        />
+                      </Field>
+
+                      <div className="dim-row2">
+                        <Field label="Sistem Koordinat">
+                          <select
+                            className="dim-input"
+                            value={coordState}
+                            disabled={isBusy}
+                            onChange={(e) =>
+                              setCoordState(
+                                e.target.value as "referenced" | "local"
+                              )
+                            }
+                          >
+                            <option value="referenced">
+                              Tereferensi (CRS)
+                            </option>
+                            <option value="local">Koordinat Lokal</option>
+                          </select>
+                        </Field>
+
+                        <Field label="Satuan">
+                          <select
+                            className="dim-input"
+                            value={lidarUnits}
+                            disabled={isBusy}
+                            onChange={(e) => setLidarUnits(e.target.value)}
+                          >
+                            <option value="m">Meter (m)</option>
+                            <option value="ft">Feet (ft)</option>
+                          </select>
+                        </Field>
+                      </div>
+
+                      {coordState === "referenced" && (
+                        <Field label="Kode CRS">
+                          <input
+                            className="dim-input"
+                            value={lidarCrs}
+                            disabled={isBusy}
+                            onChange={(e) => setLidarCrs(e.target.value)}
+                            placeholder="EPSG:32749"
+                          />
+                        </Field>
+                      )}
+                    </div>
+                  </div>
+
+                  {lidarError && <Alert>{lidarError}</Alert>}
+                </>
+              )}
+            </div>
+          </div>
+
+          {stage && (
+            <LoadingStage
+              stage={stage}
+              state={uploadState}
+              tips={tips}
+              doneMessage={doneMessage}
+              processIcon={processIcon}
+              canCancel={!csvCommitBusy}
+              onCancel={() => activeXhrRef.current?.abort()}
+            />
           )}
         </div>
 
         {/* Footer */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 8,
-            flex: "none",
-            padding: "12px 16px",
-            background: P.canvas,
-            borderTop: `1px solid ${P.hairline}`,
-          }}
-        >
+        <div className="dim-foot">
           {tab === "csv" && speciesDirtyCount > 0 && !isBusy && (
-            <span
-              style={{
-                flex: 1,
-                minWidth: 0,
-                fontSize: 12.5,
-                color: P.text2,
-              }}
-            >
-              Terapkan perubahan spesies dulu sebelum menyimpan.
-            </span>
+            <div className="dim-foot-note">
+              <AlertCircle size={14} />
+              Terapkan perubahan spesies dulu sebelum menyimpan
+            </div>
           )}
-          <Btn variant="secondary" disabled={isBusy} onClick={onClose}>
-            Batal
-          </Btn>
-          <Btn
-            variant="primary"
-            disabled={!canSubmit || isBusy}
-            onClick={
-              tab === "csv"
-                ? commitCsvImport
+          <div className="dim-foot-row">
+            <Button variant="secondary" disabled={isBusy} onClick={onClose}>
+              Batal
+            </Button>
+            <Button
+              variant="primary"
+              grow
+              disabled={!canSubmit || isBusy}
+              onClick={
+                tab === "csv"
+                  ? commitCsvImport
+                  : tab === "multispectral"
+                  ? commitMultispectralUpload
+                  : commitLidarUpload
+              }
+            >
+              {importDone
+                ? "Selesai"
+                : isBusy
+                ? "Memproses"
+                : tab === "csv"
+                ? "Simpan ke Peta"
                 : tab === "multispectral"
-                ? commitMultispectralUpload
-                : commitLidarUpload
-            }
-          >
-            {isBusy
-              ? "Memproses…"
-              : tab === "csv"
-              ? "Simpan ke Peta"
-              : tab === "multispectral"
-              ? "Pasang ke Peta"
-              : "Unggah LiDAR"}
-          </Btn>
+                ? "Pasang ke Peta"
+                : "Unggah LiDAR"}
+            </Button>
+          </div>
         </div>
       </div>
     </div>
