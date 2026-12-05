@@ -17,6 +17,8 @@ import { Btn, IconButton, P, Pill, card } from "./panelUi";
 
 type ImportTab = "csv" | "multispectral" | "lidar";
 
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
+
 const EXPLICIT_TAG_KEYS = new Set([
   "tag",
   "no_pohon",
@@ -1452,7 +1454,7 @@ export default function DataImportModal({
   // State Citra GeoTIFF (.tiff)
   const [tifFile, setTifFile] = useState<File | null>(null);
   const [layerName, setLayerName] = useState("");
-  const [composite, setComposite] = useState("rgb");
+  const [composite, setComposite] = useState("auto");
   const [crs, setCrs] = useState("");
   const [tifError, setTifError] = useState("");
 
@@ -2006,7 +2008,7 @@ export default function DataImportModal({
                     ? `${tifFile.name} (${formatBytes(tifFile.size)})`
                     : "Pilih berkas GeoTIFF (.tif / .tiff)"
                 }
-                hint="Maks. 3 GB"
+                hint="Maks. 5 GiB"
                 filled={Boolean(tifFile)}
                 disabled={isBusy}
               >
@@ -2016,8 +2018,18 @@ export default function DataImportModal({
                   disabled={isBusy}
                   onChange={(e) => {
                     const f = e.target.files?.[0] ?? null;
-                    setTifFile(f);
                     setTifError("");
+                    if (f && f.size > MAX_UPLOAD_BYTES) {
+                      setTifFile(null);
+                      setTifError(
+                        `Ukuran GeoTIFF (${formatBytes(
+                          f.size
+                        )}) melebihi batas maksimal 5 GiB.`
+                      );
+                      e.currentTarget.value = "";
+                      return;
+                    }
+                    setTifFile(f);
                     if (f && !layerName) {
                       setLayerName(f.name.replace(/\.[^.]+$/, ""));
                     }
@@ -2049,12 +2061,30 @@ export default function DataImportModal({
                       {...focusProps("composite")}
                       style={{ ...inputBase, ...fieldFocus("composite") }}
                     >
-                      <option value="rgb">True Color (RGB)</option>
+                      <option value="auto">
+                        Otomatis (deteksi band GeoTIFF)
+                      </option>
+                      <option value="rgb">True Color (RGB: R-G-B)</option>
+                      <option value="false_color">
+                        False Color (Red-Green-Red Edge)
+                      </option>
                       <option value="cir">Color Infrared (NIR-R-G)</option>
                       <option value="ndvi">Indeks Vegetasi (NDVI)</option>
                       <option value="ndre">Red-Edge (NDRE)</option>
+                      <option value="gray">Grayscale (Band 1)</option>
                     </select>
                   </Field>
+                  <p
+                    style={{
+                      margin: "-4px 0 2px",
+                      color: P.text2,
+                      fontSize: 12,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    Mode otomatis membaca deskripsi band GeoTIFF. Pilih komposit
+                    lain jika ingin mengubah tampilan secara manual.
+                  </p>
 
                   <Field label="CRS Sumber" optional>
                     <input
@@ -2081,7 +2111,7 @@ export default function DataImportModal({
                     ? `${lidarFile.name} (${formatBytes(lidarFile.size)})`
                     : "Pilih berkas LiDAR (.las, .laz, .csv)"
                 }
-                hint="Maks. 3 GB"
+                hint="Maks. 5 GiB"
                 filled={Boolean(lidarFile)}
                 disabled={isBusy}
               >
@@ -2091,8 +2121,18 @@ export default function DataImportModal({
                   disabled={isBusy}
                   onChange={(e) => {
                     const f = e.target.files?.[0] ?? null;
-                    setLidarFile(f);
                     setLidarError("");
+                    if (f && f.size > MAX_UPLOAD_BYTES) {
+                      setLidarFile(null);
+                      setLidarError(
+                        `Ukuran LiDAR (${formatBytes(
+                          f.size
+                        )}) melebihi batas maksimal 5 GiB.`
+                      );
+                      e.currentTarget.value = "";
+                      return;
+                    }
+                    setLidarFile(f);
                     if (f && !scanName) {
                       setScanName(f.name.replace(/\.[^.]+$/, ""));
                     }

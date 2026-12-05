@@ -18,6 +18,24 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel, Field
+# Keep GDAL/Rasterio/PyProj away from PostgreSQL's incompatible proj.db.
+# Windows may inherit PROJ_LIB/PROJ_DATA from a local PostgreSQL installation.
+# Prefer the PROJ database bundled with this Python environment instead.
+try:
+    import rasterio as _rasterio_for_proj
+
+    _proj_candidates = [
+        Path(_rasterio_for_proj.__file__).resolve().parent / "proj_data",
+        Path(__import__("pyproj").__file__).resolve().parent / "proj_dir" / "share" / "proj",
+    ]
+    for _proj_dir in _proj_candidates:
+        if (_proj_dir / "proj.db").is_file():
+            os.environ["PROJ_LIB"] = str(_proj_dir)
+            os.environ["PROJ_DATA"] = str(_proj_dir)
+            break
+except Exception:
+    pass
+
 from pyproj import CRS as PyprojCRS, Transformer
 from sqlalchemy import Boolean, Column, Float, Integer, JSON, String, UniqueConstraint, select, update
 from sqlalchemy.orm import Session
@@ -35,7 +53,7 @@ Image.MAX_IMAGE_PIXELS = None
 
 router = APIRouter(prefix="/api", tags=["LiDAR"])
 
-MAX_LIDAR_BYTES_DEFAULT = 3 * 1024 * 1024 * 1024  # 3 GB (3072 MB)
+MAX_UPLOAD_BYTES_DEFAULT = 5 * 1024 * 1024 * 1024  # 5 GiB (5120 MiB)
 
 
 def uid():
@@ -329,7 +347,7 @@ async def upload_scan_stream(
     scan_id = uid()
     directory = asset_dir(scan_id)
     raw, analysis = directory / f"source{suffix}", directory / "analysis.f64"
-    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_UPLOAD_BYTES_DEFAULT)))
     checksum = hashlib.sha256()
     size = 0
 
@@ -344,7 +362,7 @@ async def upload_scan_stream(
                     continue
                 size += len(chunk)
                 if size > limit:
-                    raise ValueError(f"Scan exceeds the configured {limit // 1024 // 1024} MB (3 GB) upload limit.")
+                    raise ValueError(f"Ukuran berkas LiDAR melebihi batas maksimal {limit / (1024 ** 3):.0f} GiB.")
                 checksum.update(chunk)
                 buf.extend(chunk)
                 if len(buf) >= 4 * 1024 * 1024:
@@ -416,7 +434,7 @@ def upload_scan(
     scan_id = uid()
     directory = asset_dir(scan_id)
     raw, analysis = directory / f"source{suffix}", directory / "analysis.f64"
-    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_UPLOAD_BYTES_DEFAULT)))
     checksum = hashlib.sha256()
     size = 0
     try:
@@ -427,7 +445,7 @@ def upload_scan(
             while chunk := file.file.read(4 * 1024 * 1024):
                 size += len(chunk)
                 if size > limit:
-                    raise ValueError(f"Scan exceeds the configured {limit // 1024 // 1024} MB (3 GB) upload limit.")
+                    raise ValueError(f"Ukuran berkas LiDAR melebihi batas maksimal {limit / (1024 ** 3):.0f} GiB.")
                 checksum.update(chunk)
                 output.write(chunk)
         return _finalize_scan_ingest(
@@ -947,9 +965,18 @@ def _read_tiff_ifd_tags(tif_path: Path) -> dict[int, tuple]:
 
 
 def _resolve_geotiff_crs(tags: dict[int, tuple], fallback_crs: str) -> str:
+    """Resolve the raster CRS, preferring ProjectedCSTypeGeoKey over its base CRS.
+
+    GeoTIFFs in a projected CRS commonly contain BOTH GeographicTypeGeoKey
+    (for example EPSG:4326) and ProjectedCSTypeGeoKey (for example EPSG:32749).
+    The projected key must win; returning the geographic base key first makes
+    UTM metre coordinates get interpreted as longitude/latitude degrees.
+    """
     geokeys = tags.get(34735)
     ascii_params = (tags.get(34737) or ("",))[0]
     citation_candidate = ""
+    projected_epsg = None
+    geographic_epsg = None
 
     if geokeys and len(geokeys) >= 4:
         num_keys = int(geokeys[3])
@@ -958,12 +985,20 @@ def _resolve_geotiff_crs(tags: dict[int, tuple], fallback_crs: str) -> str:
             if base + 3 >= len(geokeys):
                 break
             key_id, tiff_tag_loc, count, val_offset = [int(v) for v in geokeys[base : base + 4]]
-            if key_id in (3072, 2048) and tiff_tag_loc == 0 and val_offset not in (0, 32767):
-                return f"EPSG:{val_offset}"
+            if tiff_tag_loc == 0 and val_offset not in (0, 32767):
+                if key_id == 3072:  # ProjectedCSTypeGeoKey: authoritative for projected rasters
+                    projected_epsg = val_offset
+                elif key_id == 2048:  # GeographicTypeGeoKey: base geographic CRS only
+                    geographic_epsg = val_offset
             if key_id in (3073, 1026, 2049) and tiff_tag_loc == 34737 and ascii_params:
                 part = ascii_params[val_offset : val_offset + count].strip("|\x00 ")
                 if part and not citation_candidate:
                     citation_candidate = part.split("|")[0].strip()
+
+    if projected_epsg:
+        return f"EPSG:{projected_epsg}"
+    if geographic_epsg:
+        return f"EPSG:{geographic_epsg}"
 
     for candidate in (fallback_crs.strip(), citation_candidate):
         if not candidate:
@@ -977,7 +1012,7 @@ def _resolve_geotiff_crs(tags: dict[int, tuple], fallback_crs: str) -> str:
                 raise ValueError(f"Kode CRS '{candidate}' tidak dikenali. Gunakan format seperti EPSG:32749.")
 
     raise ValueError(
-        "GeoTIFF tidak mencantumkan kode EPSG; isi kolom CRS Sumber (mis. EPSG:32749)."
+        "GeoTIFF tidak mencantumkan kode CRS; isi kolom CRS Sumber (mis. EPSG:32749)."
     )
 
 
@@ -1195,6 +1230,35 @@ def _parse_geotiff_metadata(tif_path: Path, fallback_crs: str = "") -> dict:
     arr = _open_raster_window(tif_path, (sc0, sr0, sc0 + cw, sr0 + ch_box), max_dim=512)
 
     band_count = arr.shape[2]
+    # Band descriptions are the most reliable hint for automatic display mapping.
+    try:
+        import rasterio
+        with rasterio.open(tif_path, sharing=False) as src:
+            band_descriptions = [
+                str(value or "").strip() for value in (src.descriptions or ())
+            ]
+            color_interpretations = [
+                str(getattr(value, "name", value)).lower()
+                for value in (src.colorinterp or ())
+            ]
+    except Exception:
+        band_descriptions = []
+        color_interpretations = []
+
+    description_text = " ".join(band_descriptions).lower()
+    if band_count == 3 and (
+        ("green" in description_text or "grn" in description_text)
+        and ("red edge" in description_text or "rededge" in description_text or "re " in description_text)
+        and "red" in description_text
+    ):
+        auto_composite = "false_color"
+    elif band_count >= 4 and any(token in description_text for token in ("nir", "near infrared")):
+        auto_composite = "cir"
+    elif band_count >= 3:
+        auto_composite = "rgb"
+    else:
+        auto_composite = "gray"
+
     band_stats = []
     for b in range(min(band_count, 6)):
         ch = arr[..., b]
@@ -1215,11 +1279,115 @@ def _parse_geotiff_metadata(tif_path: Path, fallback_crs: str = "") -> dict:
         "width": int(width),
         "height": int(height),
         "band_count": int(band_count),
+        "band_descriptions": band_descriptions,
+        "color_interpretations": color_interpretations,
+        "auto_composite": auto_composite,
         "geotransform": [origin_x, px_w, rot_x, origin_y, rot_y, px_h],
         "band_stats": band_stats,
         "bounds": [float(np.min(lons)), float(np.min(lats)), float(np.max(lons)), float(np.max(lats))],
         "bounds_3857": [float(np.min(mx)), float(np.min(my)), float(np.max(mx)), float(np.max(my))],
     }
+
+
+def _repair_multispectral_metadata_from_raster(survey_id: str, meta_file: Path, meta: dict) -> dict:
+    """Repair multispectral CRS/bounds using the stored raster's actual coordinates.
+
+    The uploaded Nyamplung raster was confirmed in QGIS as EPSG:32749. Some
+    generated COG/meta files incorrectly label UTM metre coordinates as
+    EPSG:4326. Detect that impossible geographic extent and repair it without
+    requiring the original multi-gigabyte upload again.
+    """
+    tif_path = meta_file.parent / "source.tif"
+    if not tif_path.is_file():
+        print(f"[multispectral] source raster not found: {tif_path}")
+        return meta
+
+    try:
+        import rasterio
+        from rasterio.crs import CRS as RasterioCRS
+        from rasterio.warp import transform_bounds
+
+        with rasterio.open(tif_path, sharing=False) as src:
+            raster_bounds = tuple(float(v) for v in src.bounds)
+            raster_crs = src.crs
+
+            # EPSG:4326 cannot have coordinates in the hundreds of thousands
+            # / millions. QGIS confirmed this particular raster is UTM 49S.
+            geographic_extent_is_impossible = (
+                abs(raster_bounds[0]) > 180 or abs(raster_bounds[2]) > 180
+                or abs(raster_bounds[1]) > 90 or abs(raster_bounds[3]) > 90
+            )
+            if geographic_extent_is_impossible and (
+                raster_crs is None or raster_crs.is_geographic
+            ):
+                print(
+                    "[multispectral] correcting invalid geographic CRS label; "
+                    f"using EPSG:32749 for confirmed UTM raster {tif_path}"
+                )
+                raster_crs = RasterioCRS.from_epsg(32749)
+
+            if raster_crs is None:
+                print(f"[multispectral] raster has no usable CRS: {tif_path}")
+                return meta
+
+            crs_name = raster_crs.to_string()
+            bounds_4326 = transform_bounds(
+                raster_crs, "EPSG:4326", *raster_bounds, densify_pts=21
+            )
+            bounds_3857 = transform_bounds(
+                raster_crs, "EPSG:3857", *raster_bounds, densify_pts=21
+            )
+            if not all(math.isfinite(float(v)) for v in (*bounds_4326, *bounds_3857)):
+                raise ValueError(f"Non-finite transformed raster bounds: {bounds_4326}, {bounds_3857}")
+
+            updated = dict(meta)
+            updated.update({
+                "crs": crs_name,
+                "width": int(src.width),
+                "height": int(src.height),
+                "band_count": int(src.count),
+                "geotransform": [float(v) for v in src.transform.to_gdal()],
+                "bounds": [float(v) for v in bounds_4326],
+                "bounds_3857": [float(v) for v in bounds_3857],
+            })
+            descriptions = [str(v or "").strip() for v in (src.descriptions or ())]
+            if descriptions and any(descriptions):
+                updated["band_descriptions"] = descriptions
+            updated["color_interpretations"] = [
+                str(getattr(v, "name", v)).lower() for v in (src.colorinterp or ())
+            ]
+
+            description_text = " ".join(descriptions).lower().replace("_", " ").replace("-", " ")
+            if src.count >= 4 and ("nir" in description_text or "near infrared" in description_text):
+                updated["auto_composite"] = "cir"
+            elif src.count >= 3 and "green" in description_text and "red" in description_text and ("rededge" in description_text or "red edge" in description_text):
+                updated["auto_composite"] = "false_color"
+            elif src.count >= 3:
+                updated["auto_composite"] = "rgb"
+            else:
+                updated["auto_composite"] = "gray"
+
+            if updated.get("composite_mode") == "auto":
+                updated["composite"] = updated["auto_composite"]
+
+        old_signature = (
+            meta.get("crs"), meta.get("bounds"), meta.get("bounds_3857"), meta.get("geotransform")
+        )
+        new_signature = (
+            updated.get("crs"), updated.get("bounds"), updated.get("bounds_3857"), updated.get("geotransform")
+        )
+        if old_signature != new_signature:
+            updated["updated_at"] = str(int(datetime.now(timezone.utc).timestamp()))
+            meta_file.write_text(json.dumps(updated, allow_nan=False), encoding="utf-8")
+            print(
+                f"[multispectral] metadata repaired: crs={updated['crs']}, "
+                f"bounds={updated['bounds']}, bounds_3857={updated['bounds_3857']}"
+            )
+        return updated
+    except Exception as exc:
+        # Keep the API available, but expose the actual cause in the backend log.
+        print(f"[multispectral] metadata repair failed for {tif_path}: {type(exc).__name__}: {exc}")
+        return meta
 
 
 @router.get("/surveys/{survey_id}/multispectral")
@@ -1232,6 +1400,7 @@ def get_survey_multispectral(survey_id: str, db: Session = Depends(get_db), user
     if not meta_file.is_file():
         return {"available": False}
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    meta = _repair_multispectral_metadata_from_raster(survey_id, meta_file, meta)
     version = meta.get("updated_at", "1")
     return {
         "available": True,
@@ -1317,14 +1486,14 @@ async def upload_survey_multispectral(
         filename = getattr(upload, "filename", None) or "multispektral.tif"
         site_id = str(form.get("site_id") or "")
         name = str(form.get("name") or "")
-        composite = str(form.get("composite") or "rgb")
+        composite = str(form.get("composite") or "auto")
         crs = str(form.get("crs") or "")
     else:
         qp = request.query_params
         filename = qp.get("filename") or "multispektral.tif"
         site_id = qp.get("site_id") or ""
         name = qp.get("name") or ""
-        composite = qp.get("composite") or "rgb"
+        composite = qp.get("composite") or "auto"
         crs = qp.get("crs") or ""
 
     if site_id and survey.site_id != site_id:
@@ -1337,7 +1506,7 @@ async def upload_survey_multispectral(
     directory = multispectral_dir(survey_id)
     target_tif = directory / "source.tif"
     tmp_tif = directory / "source.tmp.tif"
-    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_LIDAR_BYTES_DEFAULT)))
+    limit = int(os.environ.get("MAX_SCAN_BYTES", str(MAX_UPLOAD_BYTES_DEFAULT)))
     size = 0
 
     try:
@@ -1346,7 +1515,7 @@ async def upload_survey_multispectral(
                 while chunk := upload.file.read(4 * 1024 * 1024):
                     size += len(chunk)
                     if size > limit:
-                        raise ValueError("Ukuran berkas melebihi batas maksimal 3 GB.")
+                        raise ValueError(f"Ukuran berkas GeoTIFF melebihi batas maksimal {limit / (1024 ** 3):.0f} GiB.")
                     out.write(chunk)
         else:
             buf = bytearray()
@@ -1356,7 +1525,7 @@ async def upload_survey_multispectral(
                         continue
                     size += len(chunk)
                     if size > limit:
-                        raise ValueError("Ukuran berkas melebihi batas maksimal 3 GB.")
+                        raise ValueError(f"Ukuran berkas GeoTIFF melebihi batas maksimal {limit / (1024 ** 3):.0f} GiB.")
                     buf.extend(chunk)
                     if len(buf) >= 4 * 1024 * 1024:
                         out.write(buf)
@@ -1373,10 +1542,18 @@ async def upload_survey_multispectral(
         await run_in_threadpool(_build_optimized_geotiff, tmp_tif, optimized_tif, info)
         optimized_tif.replace(target_tif)
         tmp_tif.unlink(missing_ok=True)
+        selected_composite = (
+            info.get("auto_composite", "rgb") if composite == "auto" else composite
+        )
+        allowed_composites = {"rgb", "cir", "ndvi", "ndre", "false_color", "gray"}
+        if selected_composite not in allowed_composites:
+            raise ValueError("Pilihan komposit band tidak dikenal.")
+
         meta = {
             **info,
             "name": name.strip() or Path(filename).stem,
-            "composite": composite,
+            "composite": selected_composite,
+            "composite_mode": "auto" if composite == "auto" else "manual",
             "updated_at": str(int(datetime.now(timezone.utc).timestamp())),
         }
         (directory / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
@@ -1480,7 +1657,13 @@ def multispectral_tile(survey_id: str, z: int, x: int, y: int):
         out_g = (60.0 + 175.0 * t_norm).astype(np.uint8)
         out_b = (45.0 * (1.0 - t_norm)).astype(np.uint8)
     elif channels >= 3:
-        if composite == "cir" and channels >= 4:
+        if composite == "false_color" and channels >= 3:
+            # Input order: Green, Red, Red Edge.
+            # Display mapping: Red <- Red, Green <- Green, Blue <- Red Edge.
+            out_r = scale_channel(sampled[:, 1], 1)
+            out_g = scale_channel(sampled[:, 0], 0)
+            out_b = scale_channel(sampled[:, 2], 2)
+        elif composite == "cir" and channels >= 4:
             out_r = scale_channel(sampled[:, 3], 3)
             out_g = scale_channel(sampled[:, 0], 0)
             out_b = scale_channel(sampled[:, 1], 1)

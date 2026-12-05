@@ -35,7 +35,7 @@ import {
 const CARBON_BLACK = "#191919";
 const BORDER_GRAY = "#dfe3e7";
 const DIVIDER_GRAY = "#eceff2";
-const MAX_LIDAR_BYTES = 3 * 1024 * 1024 * 1024; // 3 GiB
+const MAX_LIDAR_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
 const ALLOWED_LIDAR_EXTENSIONS = [".las", ".laz", ".csv"];
 
 export default function LidarPage({
@@ -617,7 +617,7 @@ export default function LidarPage({
                     <button
                       type="button"
                       onClick={() => setDialog("upload")}
-                      title="Impor pemindaian baru (maks. 3 GiB)"
+                      title="Impor pemindaian baru (maks. 5 GiB)"
                       aria-label="Impor pemindaian baru"
                       style={{
                         width: 24,
@@ -1023,7 +1023,7 @@ export default function LidarPage({
                       <div style={{ padding: "8px 4px" }}>
                         <Empty title="Belum ada pemindaian">
                           Gunakan tombol impor untuk menambahkan berkas LAS,
-                          LAZ, atau CSV (maks. 3 GiB).
+                          LAZ, atau CSV (maks. 5 GiB).
                         </Empty>
                       </div>
                     )}
@@ -1366,7 +1366,7 @@ function ScanUpload({
       setError(
         `Ukuran berkas (${formatFileSize(
           selected.size
-        )}) melebihi batas maksimal 3 GiB.`
+        )}) melebihi batas maksimal 5 GiB.`
       );
       return;
     }
@@ -1382,7 +1382,7 @@ function ScanUpload({
     if (!file || busy) return;
 
     if (file.size > MAX_LIDAR_BYTES) {
-      setError("Ukuran berkas melebihi batas maksimal 3 GiB.");
+      setError("Ukuran berkas melebihi batas maksimal 5 GiB.");
       return;
     }
 
@@ -1446,7 +1446,7 @@ function ScanUpload({
   return (
     <Modal
       title="Impor pemindaian LiDAR"
-      subtitle={`${site.name} · ${survey.name} · Maksimal 3 GiB`}
+      subtitle={`${site.name} · ${survey.name} · Maksimal 5 GiB`}
       onClose={onClose}
     >
       <form
@@ -1460,7 +1460,7 @@ function ScanUpload({
           <strong>
             {file
               ? `${file.name} (${formatFileSize(file.size)})`
-              : "Pilih berkas LAS, LAZ, atau CSV (maks. 3 GiB)"}
+              : "Pilih berkas LAS, LAZ, atau CSV (maks. 5 GiB)"}
           </strong>
           <span>
             CSV wajib memiliki kolom x, y, dan z; RGB bersifat opsional.
