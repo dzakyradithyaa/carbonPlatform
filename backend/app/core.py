@@ -229,6 +229,74 @@ def edit_survey(survey_id: str, data: SurveyPatch, user: User = Depends(require_
     return serialize(survey)
 
 
+def survey_dependents(db, survey_id):
+    """Count records that make a survey part of the measurement history.
+
+    Only setup records (protocol, plots with no recorded rows, uncommitted
+    import previews) may be removed together with a survey.
+    """
+    from sqlalchemy import func
+    from .carbon_models import CarbonBaseline, CarbonReport
+    from .fieldwork import PlotTreeRecord, SamplePlot, SoilSample
+    from .lidar import Scan
+
+    def count(model, *conditions):
+        return db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
+
+    plot_ids = select(SamplePlot.id).where(SamplePlot.survey_id == survey_id)
+    return {
+        "pengukuran pohon": count(Observation, Observation.survey_id == survey_id),
+        "revisi posisi pohon": count(TreeGeometryRevision, TreeGeometryRevision.survey_id == survey_id),
+        "baris pohon plot": count(PlotTreeRecord, PlotTreeRecord.plot_id.in_(plot_ids)),
+        "sampel tanah": count(SoilSample, SoilSample.plot_id.in_(plot_ids)),
+        "impor tersimpan": count(ImportBatch, ImportBatch.survey_id == survey_id, ImportBatch.status != "preview"),
+        "lapisan peta": count(DatasetLayer, DatasetLayer.survey_id == survey_id),
+        "lampiran": count(Attachment, Attachment.survey_id == survey_id),
+        "scan LiDAR": count(Scan, Scan.survey_id == survey_id),
+        "proses karbon": count(CarbonRun, CarbonRun.survey_id == survey_id),
+        "estimasi karbon": count(CarbonEstimate, CarbonEstimate.survey_id == survey_id),
+        "baseline karbon": count(CarbonBaseline, CarbonBaseline.survey_id == survey_id),
+        "laporan karbon": count(CarbonReport, CarbonReport.survey_id == survey_id),
+    }
+
+
+@router.delete("/surveys/{survey_id}")
+def delete_survey(survey_id: str, user: User = Depends(require_editor), db: Session = Depends(get_db)):
+    from sqlalchemy import delete
+    from . import lidar
+    from .fieldwork import SamplePlot, SurveyProtocol
+
+    survey = db.scalar(select(Survey).where(Survey.id == survey_id).with_for_update())
+    if not survey:
+        raise HTTPException(404, "Survey not found")
+    ensure_site_access(db, user, survey.site_id)
+    if survey.status in {"approved", "archived"} and user.role not in {"admin", "researcher"}:
+        raise HTTPException(403, "Hanya peneliti yang dapat menghapus survei yang sudah disetujui atau diarsipkan.")
+    blocking = {label: total for label, total in survey_dependents(db, survey.id).items() if total}
+    raster_dir = (lidar.ASSET_DIR / "multispectral" / survey.id).resolve()
+    if raster_dir.is_dir() and any(raster_dir.iterdir()):
+        blocking["data multispektral"] = 1
+    if blocking:
+        summary = ", ".join(f"{total} {label}" for label, total in blocking.items())
+        raise HTTPException(409, {
+            "message": f"Survei \"{survey.name}\" masih memiliki data ({summary}). Hapus data tersebut terlebih dahulu, atau arsipkan survei ini.",
+            "dependents": blocking,
+        })
+    before = serialize(survey)
+    db.execute(delete(ImportBatch).where(ImportBatch.survey_id == survey.id))
+    db.execute(delete(SamplePlot).where(SamplePlot.survey_id == survey.id))
+    db.execute(delete(SurveyProtocol).where(SurveyProtocol.survey_id == survey.id))
+    db.delete(survey)
+    audit(db, user, before["site_id"], "survey.deleted", before=before, reason="Survei dihapus.")
+    db.commit()
+    if raster_dir.is_dir():
+        try:
+            raster_dir.rmdir()
+        except OSError:
+            pass
+    return {"ok": True, "id": survey_id}
+
+
 @router.get("/trees")
 def trees(site_id: str, survey_id: str | None = None, q: str = "", condition: str | None = None, review_status: str | None = None, plot: str | None = None, species: str | None = None, missing: bool = False, bbox: str | None = None, include_archived: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
     ensure_site_access(db, user, site_id)

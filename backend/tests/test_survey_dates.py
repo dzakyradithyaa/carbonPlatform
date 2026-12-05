@@ -50,3 +50,31 @@ def test_temporal_analysis_requires_known_dates(start, end):
         interval_years(start, end)
     assert error.value.status_code == 422
     assert "acquisition dates" in error.value.detail
+
+
+def test_mistaken_survey_can_be_deleted_with_its_setup(world):
+    client = world["client"]("surveyor")
+    survey = ok(client.post("/api/surveys", json={"site_id": "site", "name": "Salah buat", "acquired_at": "2026-09-15"}), 201)
+    ok(client.post(f'/api/fieldwork/surveys/{survey["id"]}/apply-template'))
+    assert world["client"]("viewer").delete(f'/api/surveys/{survey["id"]}').status_code == 403
+    assert world["client"]("outsider").delete(f'/api/surveys/{survey["id"]}').status_code == 403
+    assert ok(client.delete(f'/api/surveys/{survey["id"]}')) == {"ok": True, "id": survey["id"]}
+    assert ok(client.get("/api/surveys?site_id=site")) == []
+    assert client.get(f'/api/fieldwork/surveys/{survey["id"]}').status_code == 404
+    assert client.delete(f'/api/surveys/{survey["id"]}').status_code == 404
+
+
+def test_survey_with_measurements_is_not_deleted(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][0]
+    response = client.delete(f'/api/surveys/{survey["id"]}')
+    assert response.status_code == 409
+    assert response.json()["detail"]["dependents"]["pengukuran pohon"] == 1
+    assert any(row["id"] == survey["id"] for row in ok(client.get("/api/surveys?site_id=site")))
+
+
+def test_approved_survey_delete_requires_researcher(world):
+    researcher, surveyor = world["client"](), world["client"]("surveyor")
+    survey = ok(researcher.post("/api/surveys", json={"site_id": "site", "name": "Approved", "acquired_at": "2026-09-15"}), 201)
+    ok(researcher.patch(f'/api/surveys/{survey["id"]}', json={"revision": survey["revision"], "status": "approved", "reason": "Verified"}))
+    assert surveyor.delete(f'/api/surveys/{survey["id"]}').status_code == 403
+    ok(researcher.delete(f'/api/surveys/{survey["id"]}'))

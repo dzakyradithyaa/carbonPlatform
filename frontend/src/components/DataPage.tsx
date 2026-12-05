@@ -234,7 +234,11 @@ export default function DataPage({
   const [surveySearch, setSurveySearch] = useState("");
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
+  const [deletingSurveyId, setDeletingSurveyId] = useState<string | null>(null);
   const canEdit = user.role !== "viewer";
+  const canDeleteSurvey = (item: Survey) =>
+    canEdit &&
+    (item.status === "draft" || ["admin", "researcher"].includes(user.role));
   const filteredSurveys = surveys.filter((item) => {
     const keyword = surveySearch.trim().toLowerCase();
     if (!keyword) return true;
@@ -393,6 +397,30 @@ export default function DataPage({
       setError(e?.message || "Gagal menghapus data multispektral.");
     } finally {
       setDeletingMultispectral(false);
+    }
+  }
+
+  async function deleteSurvey(target: Survey) {
+    if (!canDeleteSurvey(target) || deletingSurveyId) return;
+    if (
+      !window.confirm(
+        `Hapus survei "${target.name}"?\n\nSurvei hanya dapat dihapus jika belum berisi pengukuran, impor tersimpan, lapisan peta, scan LiDAR, atau data karbon. Protokol dan plot rencana yang masih kosong ikut dihapus.\n\nTindakan ini tidak dapat dibatalkan.`
+      )
+    )
+      return;
+    setDeletingSurveyId(target.id);
+    setError("");
+    try {
+      await api<any>(`/surveys/${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
+      });
+      setExpandedSurveyIds((ids) => ids.filter((id) => id !== target.id));
+      notify(`Survei "${target.name}" berhasil dihapus.`);
+      onRefresh();
+    } catch (e: any) {
+      setError(e?.message || "Gagal menghapus survei.");
+    } finally {
+      setDeletingSurveyId(null);
     }
   }
 
@@ -800,6 +828,8 @@ export default function DataPage({
                     {canEdit && (
                       <button
                         type="button"
+                        title="Ubah survei"
+                        aria-label={`Ubah survei ${s.name}`}
                         onClick={() => {
                           setEditing(s);
                           setDialog("survey");
@@ -816,6 +846,35 @@ export default function DataPage({
                         }}
                       >
                         <Pencil size={12} />
+                      </button>
+                    )}
+                    {canDeleteSurvey(s) && (
+                      <button
+                        type="button"
+                        title="Hapus survei"
+                        aria-label={`Hapus survei ${s.name}`}
+                        disabled={deletingSurveyId === s.id}
+                        onClick={() => deleteSurvey(s)}
+                        style={{
+                          height: 26,
+                          padding: "0 5px",
+                          border: 0,
+                          background: "transparent",
+                          color:
+                            hoveredAction === `delete-survey:${s.id}`
+                              ? "#b42318"
+                              : "#68717a",
+                          fontFamily: "inherit",
+                          fontSize: 10.5,
+                          cursor:
+                            deletingSurveyId === s.id ? "wait" : "pointer",
+                        }}
+                        onMouseEnter={() =>
+                          setHoveredAction(`delete-survey:${s.id}`)
+                        }
+                        onMouseLeave={() => setHoveredAction(null)}
+                      >
+                        {deletingSurveyId === s.id ? "…" : <Trash2 size={12} />}
                       </button>
                     )}
                   </div>
