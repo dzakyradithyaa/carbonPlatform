@@ -76,6 +76,11 @@ def test_forecast_endpoint_per_tree_with_carbon_model(inventory):
     expected_dbh = 22 + expected_rate * 1.0
     assert first["dbh_cm"] == pytest.approx(expected_dbh, rel=1e-3)
     assert first["carbon_kg"] == pytest.approx(0.4172 * first["dbh_cm"] ** 2 - 1.3433 * first["dbh_cm"] + 2.3498)
+    # Setiap pengukuran terukur punya karbonnya sendiri, bukan hanya yang terakhir.
+    quadratic = lambda d: 0.4172 * d ** 2 - 1.3433 * d + 2.3498
+    assert [h["dbh_cm"] for h in row["history"]] == [20, 22]
+    assert [h["carbon_kg"] for h in row["history"]] == pytest.approx([quadratic(20), quadratic(22)])
+    assert row["history"][-1]["carbon_kg"] == pytest.approx(row["current"]["carbon_kg"])
     assert first["dbh_low"] is None  # dua titik: interval belum tersedia
     assert any("Hanya 2 pengukuran" in flag for flag in row["flags"])
     assert result["summary"]["trees_in_carbon_total"] == 1

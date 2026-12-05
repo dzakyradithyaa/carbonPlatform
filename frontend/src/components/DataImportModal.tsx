@@ -747,28 +747,20 @@ async function normalizeSpreadsheetFile(
     records.push(record);
   }
 
-  // Penanganan otomatis tag duplikat (misalnya P1 berulang di tiap plot/transek)
-  const rawTagFrequency = new Map<string, number>();
-  for (const rec of records) {
-    const key = (rec["tag"] || "").trim().toLowerCase();
-    if (key) rawTagFrequency.set(key, (rawTagFrequency.get(key) || 0) + 1);
-  }
-
+  // Tag pohon dibuat konsisten antar survei: bila ada kolom plot, tag selalu
+  // diberi awalan plot (P1 di plot 13 → 13-P1), tidak bergantung pada isi
+  // berkas lain. Dengan begitu pengukuran ulang selalu cocok ke pohon yang sama.
   const usedTags = new Set<string>();
+  let plotPrefixedCount = 0;
   let deduplicatedCount = 0;
 
   records.forEach((rec, idx) => {
     let baseTag = (rec["tag"] || "").trim() || `P${idx + 1}`;
     const plotVal = (rec["plot"] || "").trim();
-    const isDuplicateBase =
-      (rawTagFrequency.get(baseTag.toLowerCase()) || 0) > 1;
 
-    if (isDuplicateBase && plotVal) {
-      const prefixed = `${plotVal}-${baseTag}`;
-      if (!usedTags.has(prefixed.toLowerCase())) {
-        baseTag = prefixed;
-        deduplicatedCount++;
-      }
+    if (plotVal && !baseTag.toLowerCase().startsWith(`${plotVal.toLowerCase()}-`)) {
+      baseTag = `${plotVal}-${baseTag}`;
+      plotPrefixedCount++;
     }
 
     let finalTag = baseTag;
@@ -777,13 +769,16 @@ async function normalizeSpreadsheetFile(
       finalTag = `${baseTag}-${suffix}`;
       suffix++;
     }
-    if (finalTag !== (rec["tag"] || "").trim()) {
+    if (finalTag !== baseTag) {
       deduplicatedCount++;
     }
     usedTags.add(finalTag.toLowerCase());
     rec["tag"] = finalTag;
   });
 
+  if (plotPrefixedCount > 0) {
+    notes.push("tag diberi awalan plot (mis. P1 di plot 13 → 13-P1)");
+  }
   if (deduplicatedCount > 0) {
     notes.push("penomoran otomatis tag berulang (mis. P1 → P1-2)");
   }
@@ -1589,9 +1584,14 @@ export default function DataImportModal({
     });
     try {
       const res = await post<any>(`/imports/${preview.id}/commit`, {});
-      const count = res?.trees_created ?? preview.valid_rows ?? 0;
+      const created = res?.trees_created ?? preview.valid_rows ?? 0;
+      const remeasured = res?.trees_remeasured ?? 0;
       setUploadState(INITIAL_UPLOAD_STATE);
-      finishImport(`${count} data pohon berhasil disimpan ke ${survey.name}.`);
+      finishImport(
+        remeasured > 0
+          ? `${created} pohon baru dan ${remeasured} pengukuran ulang berhasil disimpan ke ${survey.name}.`
+          : `${created} data pohon berhasil disimpan ke ${survey.name}.`
+      );
     } catch (e: any) {
       setUploadState(INITIAL_UPLOAD_STATE);
       setCsvError(e?.message || "Gagal menyimpan data ke survei.");
@@ -1662,6 +1662,12 @@ export default function DataImportModal({
   const previewRows: any[] = Array.isArray(preview?.preview)
     ? preview.preview
     : [];
+  const remeasureCount: number =
+    preview?.remeasure_count ??
+    previewRows.filter((r) => r.kind === "remeasure").length;
+  const newTreesCount: number =
+    preview?.new_trees_count ??
+    (preview?.valid_rows ?? previewRows.length) - remeasureCount;
   const canCommitCsv =
     Boolean(preview?.id) &&
     previewRows.length > 0 &&
@@ -1900,6 +1906,11 @@ export default function DataImportModal({
                       style={{ fontSize: 13.5, fontWeight: 600, color: P.text }}
                     >
                       {preview.valid_rows ?? previewRows.length} baris valid
+                      <span style={{ fontWeight: 400, color: P.text2 }}>
+                        {" "}
+                        · {newTreesCount} pohon baru · {remeasureCount}{" "}
+                        pengukuran ulang
+                      </span>
                     </span>
                     {previewErrors.length > 0 ? (
                       <Pill tone="red">{previewErrors.length} galat</Pill>
@@ -1907,6 +1918,21 @@ export default function DataImportModal({
                       <Pill tone="green">Tidak ada galat</Pill>
                     )}
                   </div>
+
+                  {remeasureCount > 0 && (
+                    <div
+                      style={{
+                        padding: "0 14px 10px",
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        color: P.text2,
+                      }}
+                    >
+                      Pohon yang sudah terdaftar di lokasi ini hanya mendapat
+                      pengukuran baru (DBH, tinggi, kondisi) untuk survei ini.
+                      Tag, lokasi, dan spesiesnya tidak diubah.
+                    </div>
+                  )}
 
                   {previewErrors.length > 0 && (
                     <div
@@ -1936,6 +1962,7 @@ export default function DataImportModal({
                         <thead>
                           <tr>
                             <th style={th}>Tag</th>
+                            <th style={th}>Status</th>
                             <th style={th}>Spesies</th>
                             <th style={th}>DBH</th>
                             <th style={th}>Karbon</th>
@@ -1951,6 +1978,13 @@ export default function DataImportModal({
                                 <tr key={idx}>
                                   <td style={{ ...td, fontWeight: 600 }}>
                                     {tree.tag}
+                                  </td>
+                                  <td style={td}>
+                                    {r.kind === "remeasure" ? (
+                                      <Pill tone="blue">Ukur ulang</Pill>
+                                    ) : (
+                                      <Pill tone="green">Baru</Pill>
+                                    )}
                                   </td>
                                   <td style={td}>
                                     {tree.species || "Belum ada"}

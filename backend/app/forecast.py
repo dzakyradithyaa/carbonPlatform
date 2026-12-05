@@ -235,7 +235,9 @@ def forecast_tree(tree: Tree, history: list[dict], method: str, targets: list[da
     result = {
         "tree_id": tree.id, "tag": tree.tag, "plot": tree.plot, "species": tree.species,
         "status": "ok", "reasons": [], "flags": [],
-        "history": [{**h, "date": h["date"].isoformat()} for h in history],
+        # Karbon tiap pengukuran terukur memakai DBH, tinggi, dan kondisi pengukuran itu sendiri.
+        "history": [{**h, "date": h["date"].isoformat(), "carbon_kg": carbon_for(tree, h["dbh_cm"], h, model)[0]}
+                    for h in history],
         "fit": None, "current": None, "forecast": [],
     }
     if history and history[-1]["condition"] == "dead":

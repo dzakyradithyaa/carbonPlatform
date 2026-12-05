@@ -665,7 +665,31 @@ def _norm_col_key(raw: str) -> str:
 
 
 def import_summary(batch):
-    return {"id": batch.id, "site_id": batch.site_id, "survey_id": batch.survey_id, "filename": batch.filename, "sha256": batch.sha256, "valid_rows": len(batch.rows), "row_count": len(batch.rows), "observations_count": sum(1 for row in batch.rows if row.get("observation")), "carbon_input_count": sum(1 for row in batch.rows if row.get("carbon_kg") is not None), "error_count": len(batch.errors or []), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "created_at": batch.created_at, "committed_at": batch.committed_at, "result": batch.result}
+    remeasure_count = sum(1 for row in batch.rows if row.get("kind") == "remeasure")
+    return {"id": batch.id, "site_id": batch.site_id, "survey_id": batch.survey_id, "filename": batch.filename, "sha256": batch.sha256, "valid_rows": len(batch.rows), "row_count": len(batch.rows), "new_trees_count": len(batch.rows) - remeasure_count, "remeasure_count": remeasure_count, "observations_count": sum(1 for row in batch.rows if row.get("observation")), "carbon_input_count": sum(1 for row in batch.rows if row.get("carbon_kg") is not None), "error_count": len(batch.errors or []), "errors": batch.errors, "preview": batch.rows[:100], "status": batch.status, "created_at": batch.created_at, "committed_at": batch.committed_at, "result": batch.result}
+
+
+def match_existing_tree(tag, plot, trees_by_tag):
+    """Find the site tree a CSV row re-measures.
+
+    An exact tag always wins. Imports now always prefix the plot code
+    ("13-P6 (3)"), but older imports only prefixed tags that repeated within one
+    file, so "P6 (3)" may be stored without its plot. Those fallbacks are only
+    accepted when the stored tree belongs to the same plot.
+    """
+    tree = trees_by_tag.get(tag)
+    if tree is not None:
+        return tree
+    plot = (plot or "").strip()
+    if not plot:
+        return None
+    prefix = f"{plot}-"
+    candidates = [tag[len(prefix):]] if tag.startswith(prefix) and len(tag) > len(prefix) else [f"{prefix}{tag}"]
+    for candidate in candidates:
+        tree = trees_by_tag.get(candidate)
+        if tree is not None and (tree.plot or "").strip() == plot:
+            return tree
+    return None
 
 
 @router.post("/imports/preview")
@@ -689,7 +713,12 @@ async def import_preview(
     sha = hashlib.sha256(content).hexdigest()
     existing = db.scalar(select(ImportBatch).where(ImportBatch.site_id == site_id, ImportBatch.survey_id == survey_id, ImportBatch.sha256 == sha))
     if existing:
-        return import_summary(existing)
+        if existing.status == "committed":
+            return import_summary(existing)
+        # An uncommitted preview may be stale (trees or observations changed
+        # since), so validate the same file again instead of replaying old errors.
+        db.delete(existing)
+        db.flush()
     try:
         source = content.decode("utf-8-sig")
         if source.lstrip().startswith("{"):
@@ -725,7 +754,11 @@ async def import_preview(
     if len(raw_rows) > 10000 or not raw_rows:
         raise HTTPException(422, "Import between 1 and 10,000 trees per batch")
     rows, errors, seen = [], [], set()
-    existing_tags = set(db.scalars(select(Tree.tag).where(Tree.site_id == site_id)))
+    site_trees = list(db.scalars(select(Tree).where(Tree.site_id == site_id)))
+    trees_by_tag = {tree.tag: tree for tree in site_trees}
+    existing_tags = set(trees_by_tag)
+    measured_this_survey = set(latest_observations(db, [tree.id for tree in site_trees], survey_id))
+    remeasured_tree_ids = set()
     tree_fields = set(TreeInput.model_fields) - {"site_id", "survey_id", "crown_geojson"}
     observation_fields = set(ObservationInput.model_fields) - {"survey_id"}
     survey = db.get(Survey, survey_id)
@@ -788,8 +821,7 @@ async def import_preview(
             if tree_data.tag in seen:
                 raise ValueError(f"Duplicate tag {tree_data.tag} within this import")
             seen.add(tree_data.tag)
-            if tree_data.tag in existing_tags:
-                raise ValueError(f"Tag {tree_data.tag} already exists; use observation correction for existing trees")
+            match = match_existing_tree(tree_data.tag, tree_data.plot, trees_by_tag)
 
             has_observation = bool(set(clean).intersection(observation_fields - {"notes"})) or bool(carbon_extras)
             observation_data = None
@@ -799,13 +831,42 @@ async def import_preview(
                     observed["observed_at"] = default_date
                 observation_data = ObservationInput(survey_id=survey_id, **observed).model_dump(mode="json")
 
+            if match is not None:
+                # Re-measurement of a tree already registered at this site: the
+                # tree's identity and position stay as they are; only a new
+                # observation for this survey is recorded.
+                row_plot, tree_plot = (tree_data.plot or "").strip(), (match.plot or "").strip()
+                if row_plot and tree_plot and row_plot != tree_plot:
+                    raise ValueError(f"Tag {tree_data.tag} sudah dipakai pohon di plot {tree_plot}, bukan plot {row_plot}")
+                if match.archived:
+                    raise ValueError(f"Pohon {match.tag} sudah diarsipkan; pulihkan dulu sebelum menambah pengukuran")
+                if match.id in remeasured_tree_ids:
+                    raise ValueError(f"Pohon {match.tag} muncul lebih dari sekali di berkas ini")
+                if match.id in measured_this_survey:
+                    raise ValueError(f"Pohon {match.tag} sudah punya pengukuran di survei ini; ubah lewat koreksi pengukuran")
+                if observation_data is None:
+                    raise ValueError(f"Pohon {match.tag} sudah terdaftar, tetapi baris ini tidak berisi data pengukuran (DBH, tinggi, atau kondisi)")
+                remeasured_tree_ids.add(match.id)
+
             carbon_val = next((carbon_extras[k] for k in ("carbon_kg", "carbon", "karbon", "stok_karbon", "carbon_stock", "carbon_stock_kg") if isinstance(carbon_extras.get(k), (int, float))), None)
-            rows.append({
-                "row": index,
-                "tree": tree_data.model_dump(mode="json"),
-                "observation": observation_data,
-                "carbon_kg": carbon_val,
-            })
+            if match is not None:
+                rows.append({
+                    "row": index,
+                    "kind": "remeasure",
+                    "tree_id": match.id,
+                    "source_tag": tree_data.tag,
+                    "tree": {"tag": match.tag, "plot": match.plot, "species": match.species, "longitude": match.longitude, "latitude": match.latitude},
+                    "observation": observation_data,
+                    "carbon_kg": carbon_val,
+                })
+            else:
+                rows.append({
+                    "row": index,
+                    "kind": "new",
+                    "tree": tree_data.model_dump(mode="json"),
+                    "observation": observation_data,
+                    "carbon_kg": carbon_val,
+                })
         except (ValidationError, ValueError, TypeError) as error:
             errors.append({"row": index, "tag": str(raw.get("tag", "")), "message": str(error)[:2000]})
     batch = ImportBatch(site_id=site_id, survey_id=survey_id, filename=Path((file.filename or "inventory.csv").replace("\\", "/")).name[:240], sha256=sha, rows=rows, errors=errors, created_by=user.id)
@@ -824,13 +885,33 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
         return {**batch.result, "already_committed": True}
     if batch.errors:
         raise HTTPException(422, "Resolve all preview errors and upload the corrected file before committing")
-    tags = [row["tree"]["tag"] for row in batch.rows]
-    duplicates = list(db.scalars(select(Tree.tag).where(Tree.site_id == batch.site_id, Tree.tag.in_(tags))))
+    new_rows = [row for row in batch.rows if row.get("kind", "new") == "new"]
+    remeasure_rows = [row for row in batch.rows if row.get("kind") == "remeasure"]
+    tags = [row["tree"]["tag"] for row in new_rows]
+    duplicates = list(db.scalars(select(Tree.tag).where(Tree.site_id == batch.site_id, Tree.tag.in_(tags)))) if tags else []
     if duplicates:
-        raise HTTPException(409, {"message": "Some tree tags were added after preview. Upload a revised file.", "tags": duplicates})
+        raise HTTPException(409, {"message": "Beberapa tag pohon ditambahkan setelah pratinjau. Unggah ulang berkasnya.", "tags": duplicates})
+    remeasure_ids = [row["tree_id"] for row in remeasure_rows]
+    remeasure_trees = {tree.id: tree for tree in db.scalars(select(Tree).where(Tree.site_id == batch.site_id, Tree.id.in_(remeasure_ids)).with_for_update())} if remeasure_ids else {}
+    stale = [row["tree"]["tag"] for row in remeasure_rows if row["tree_id"] not in remeasure_trees or remeasure_trees[row["tree_id"]].archived]
+    already_measured = latest_observations(db, list(remeasure_trees), batch.survey_id)
+    stale += [remeasure_trees[tree_id].tag for tree_id in already_measured]
+    if stale:
+        raise HTTPException(409, {"message": "Beberapa pohon berubah setelah pratinjau (dihapus, diarsipkan, atau sudah diukur di survei ini). Unggah ulang berkasnya.", "tags": stale})
     tree_ids = []
+    remeasured_ids = []
+    remeasure_observation_ids = []
     observation_count = 0
-    for item in batch.rows:
+    for item in remeasure_rows:
+        tree = remeasure_trees[item["tree_id"]]
+        observation = Observation(tree_id=tree.id, observer_id=user.id, **item["observation"])
+        db.add(observation)
+        db.flush()
+        remeasured_ids.append(tree.id)
+        remeasure_observation_ids.append(observation.id)
+        observation_count += 1
+        audit(db, user, batch.site_id, "observation.created", after=serialize(observation), reason=f"Pengukuran ulang dari impor {batch.id}", tree_id=tree.id)
+    for item in new_rows:
         values = {key: value for key, value in item["tree"].items() if key != "survey_id"}
         tree = Tree(**values, created_by=user.id)
         db.add(tree)
@@ -842,7 +923,7 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
             observation_count += 1
         audit(db, user, batch.site_id, "tree.imported", after=serialize(tree), reason=f"Import {batch.id}", tree_id=tree.id)
     batch.status, batch.committed_at = "committed", now()
-    batch.result = {"id": batch.id, "trees_created": len(tree_ids), "observations_created": observation_count, "tree_ids": tree_ids}
+    batch.result = {"id": batch.id, "trees_created": len(tree_ids), "trees_remeasured": len(remeasured_ids), "observations_created": observation_count, "tree_ids": tree_ids, "remeasured_tree_ids": remeasured_ids, "remeasure_observation_ids": remeasure_observation_ids}
     audit(db, user, batch.site_id, "import.committed", after=batch.result)
     db.commit()
     return {**batch.result, "already_committed": False}
@@ -912,13 +993,47 @@ def delete_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
             db.delete(observation)
         for revision in db.scalars(select(TreeGeometryRevision).where(TreeGeometryRevision.tree_id.in_(actual_tree_ids))):
             db.delete(revision)
+        # The models declare no relationships, so the unit of work cannot order
+        # these deletes by foreign key; remove dependants before their trees.
+        db.flush()
         for tree in trees:
             db.delete(tree)
 
-    audit(db, user, batch.site_id, "import.deleted", after={"batch_id": batch.id, "filename": batch.filename, "status": batch.status, "trees_deleted": len(actual_tree_ids)}, reason="Import batch and its imported inventory records deleted")
+    # Re-measurements added to trees that already existed: remove only the
+    # observations this import created (plus later corrections of them), and
+    # keep the trees and their other surveys intact.
+    remeasure_ids = set((batch.result or {}).get("remeasure_observation_ids") or []) if batch.status == "committed" else set()
+    remeasure_observations = []
+    if remeasure_ids:
+        frontier = set(remeasure_ids)
+        while frontier:
+            found = list(db.scalars(select(Observation).where(Observation.id.in_(frontier) | Observation.supersedes_id.in_(frontier))))
+            known = {row.id for row in remeasure_observations}
+            fresh = [row for row in found if row.id not in known]
+            remeasure_observations.extend(fresh)
+            frontier = {row.id for row in fresh}
+        remeasure_observation_ids = {row.id for row in remeasure_observations}
+        remeasure_estimates = list(db.scalars(select(CarbonEstimate).where(CarbonEstimate.observation_id.in_(remeasure_observation_ids))))
+        removed_estimate_ids = {estimate.id for estimate in remeasure_estimates}
+        for estimate in remeasure_estimates:
+            db.delete(estimate)
+        if removed_estimate_ids:
+            for run in db.scalars(select(CarbonRun).where(CarbonRun.site_id == batch.site_id)):
+                run.estimate_ids = [estimate_id for estimate_id in (run.estimate_ids or []) if estimate_id not in removed_estimate_ids]
+        for observation in remeasure_observations:
+            observation.supersedes_id = None
+        db.flush()
+        for observation in remeasure_observations:
+            db.delete(observation)
+    else:
+        removed_estimate_ids = set()
+
+    observations_deleted = (len(observations) if actual_tree_ids else 0) + len(remeasure_observations)
+    estimates_deleted = (len(estimate_ids) if actual_tree_ids else 0) + len(removed_estimate_ids)
+    audit(db, user, batch.site_id, "import.deleted", after={"batch_id": batch.id, "filename": batch.filename, "status": batch.status, "trees_deleted": len(actual_tree_ids), "remeasurements_deleted": len(remeasure_observations)}, reason="Import batch and its imported inventory records deleted")
     db.delete(batch)
     db.commit()
-    return {"id": batch_id, "trees_deleted": len(actual_tree_ids), "observations_deleted": len(observations) if actual_tree_ids else 0, "carbon_estimates_deleted": len(estimate_ids) if actual_tree_ids else 0, "status": "deleted"}
+    return {"id": batch_id, "trees_deleted": len(actual_tree_ids), "observations_deleted": observations_deleted, "carbon_estimates_deleted": estimates_deleted, "status": "deleted"}
 
 
 def safe_csv_cell(value):

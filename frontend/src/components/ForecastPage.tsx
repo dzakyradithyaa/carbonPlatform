@@ -29,6 +29,7 @@ type HistoryPoint = {
   dbh_cm: number | null;
   height_m: number | null;
   condition: string;
+  carbon_kg: number | null;
 };
 type ForecastPoint = {
   date: string;
@@ -483,11 +484,13 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
   const treePoints: ChartPoint[] = selected
     ? [
         ...selected.history
-          .filter((h) => (metric === "dbh" ? h.dbh_cm != null : false))
-          .map((h) => ({ date: h.date, value: h.dbh_cm, kind: "observed" as const, label: h.survey_name })),
-        ...(metric === "carbon" && selected.current?.carbon_kg != null
-          ? [{ date: selected.current.date, value: selected.current.carbon_kg, kind: "observed" as const, label: "Dari DBH terakhir" }]
-          : []),
+          .filter((h) => (metric === "dbh" ? h.dbh_cm : h.carbon_kg) != null)
+          .map((h) => ({
+            date: h.date,
+            value: metric === "dbh" ? h.dbh_cm : h.carbon_kg,
+            kind: "observed" as const,
+            label: h.survey_name,
+          })),
         ...selected.forecast.map((p) => ({
           date: p.date,
           value: metric === "dbh" ? p.dbh_cm : p.carbon_kg,
@@ -913,7 +916,7 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                                 <td>{formatDate(h.date)}</td>
                                 <td>Terukur · {h.survey_name}</td>
                                 <td>{num(h.dbh_cm)}</td>
-                                <td>{selected.current?.date === h.date ? num(selected.current.carbon_kg) : "—"}</td>
+                                <td>{num(h.carbon_kg)}</td>
                               </tr>
                             ))}
                             {selected.forecast.map((p) => (

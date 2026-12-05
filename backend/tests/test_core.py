@@ -181,3 +181,59 @@ def test_inventory_import_rejects_duplicate_stem_identifier(world, inventory):
     assert staged["valid_rows"] == 0
     assert len(staged["errors"]) == 2
     assert all("nomor batang yang sama" in error["message"].lower() for error in staged["errors"])
+
+
+def test_import_into_new_survey_remeasures_existing_trees(world, inventory):
+    client, (june, october) = inventory["client"], inventory["surveys"]
+    def preview(survey, source):
+        return ok(client.post('/api/imports/preview', data={"site_id": "site", "survey_id": survey["id"]}, files={"file": ("trees.csv", source, "text/csv")}))
+
+    # First inventory: one tag already carries its plot, one older-style tag
+    # was stored without the plot prefix.
+    first = preview(june, "plot,tag,longitude,latitude,dbh_cm,height_m\n13,13-P1 (1),110.2861,-7.8851,14.4,3.01\n13,P6 (3),110.2861,-7.8851,6.5,3.6\n")
+    assert (first["new_trees_count"], first["remeasure_count"], first["errors"]) == (2, 0, [])
+    ok(client.post(f'/api/imports/{first["id"]}/commit'))
+
+    # The next survey re-measures both trees (tags now always plot-prefixed)
+    # and adds one new tree.
+    source = "plot,tag,longitude,latitude,dbh_cm,height_m\n13,13-P1 (1),110.2861,-7.8851,15.1,3.2\n13,13-P6 (3),110.2861,-7.8851,7.0,3.7\n13,13-P7,110.2862,-7.8852,9.0,2.5\n"
+    staged = preview(october, source)
+    assert not staged["errors"]
+    assert (staged["new_trees_count"], staged["remeasure_count"]) == (1, 2)
+    kinds = {row["tree"]["tag"]: row["kind"] for row in staged["preview"]}
+    assert kinds == {"13-P1 (1)": "remeasure", "P6 (3)": "remeasure", "13-P7": "new"}
+
+    committed = ok(client.post(f'/api/imports/{staged["id"]}/commit'))
+    assert (committed["trees_created"], committed["trees_remeasured"], committed["observations_created"]) == (1, 2, 3)
+    trees = {tree["tag"]: tree for tree in ok(client.get('/api/trees?site_id=site'))}
+    assert set(trees) == {"TEST-001", "13-P1 (1)", "P6 (3)", "13-P7"}
+    legacy = ok(client.get(f'/api/trees/{trees["P6 (3)"]["id"]}'))
+    assert sorted(o["dbh_cm"] for o in legacy["observations"]) == [6.5, 7.0]
+
+    # A second file for the same survey cannot silently add a duplicate measurement.
+    again = preview(october, "plot,tag,longitude,latitude,dbh_cm\n13,13-P1 (1),110.2861,-7.8851,15.3\n")
+    assert again["valid_rows"] == 0 and "sudah punya pengukuran" in again["errors"][0]["message"]
+
+    # A tag that belongs to another plot is reported instead of re-measuring the wrong tree.
+    wrong_plot = preview(june, "plot,tag,longitude,latitude,dbh_cm\n9,13-P7,110.2861,-7.8851,9.5\n")
+    assert "plot 13" in wrong_plot["errors"][0]["message"]
+
+    # Deleting the import removes its new tree and its re-measurements only.
+    deleted = ok(client.delete(f'/api/imports/{staged["id"]}'))
+    assert (deleted["trees_deleted"], deleted["observations_deleted"]) == (1, 3)
+    trees = {tree["tag"] for tree in ok(client.get('/api/trees?site_id=site'))}
+    assert trees == {"TEST-001", "13-P1 (1)", "P6 (3)"}
+    legacy = ok(client.get(f'/api/trees/{legacy["id"]}'))
+    assert [o["dbh_cm"] for o in legacy["observations"]] == [6.5]
+
+
+def test_uncommitted_preview_is_revalidated(world, inventory):
+    client, survey = inventory["client"], inventory["surveys"][1]
+    source = "tag,longitude,latitude,dbh_cm\nTEST-001,110.285,-7.885,30\n"
+    blocked = ok(client.post('/api/imports/preview', data={"site_id": "site", "survey_id": survey["id"]}, files={"file": ("t.csv", source, "text/csv")}))
+    assert blocked["errors"]  # TEST-001 already measured in this survey
+    other = inventory["surveys"][0]
+    # Same bytes into the same survey are checked again, not replayed from cache.
+    again = ok(client.post('/api/imports/preview', data={"site_id": "site", "survey_id": survey["id"]}, files={"file": ("t.csv", source, "text/csv")}))
+    assert again["id"] != blocked["id"] and again["errors"]
+    assert other["id"] != survey["id"]
