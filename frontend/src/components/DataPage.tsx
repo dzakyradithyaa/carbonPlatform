@@ -1150,14 +1150,25 @@ export default function DataPage({
                   const expanded = expandedImportIds.includes(b.id);
                   const detail = importDetails[b.id] || b;
                   const treeIds: string[] = b.result?.tree_ids || [];
-                  const estimateRows = carbonEstimates.filter((estimate) =>
-                    treeIds.includes(estimate.tree_id)
+                  const remeasuredTreeIds: string[] =
+                    b.result?.remeasured_tree_ids || [];
+                  // A batch touches the trees it created and the trees it
+                  // re-measured. A tree carries one estimate per survey, so
+                  // only estimates from this batch's survey belong to it.
+                  const batchTreeIds = new Set([
+                    ...treeIds,
+                    ...remeasuredTreeIds,
+                  ]);
+                  const estimateRows = carbonEstimates.filter(
+                    (estimate) =>
+                      estimate.survey_id === b.survey_id &&
+                      batchTreeIds.has(estimate.tree_id)
                   );
                   const carbonCount = estimateRows.length;
                   const currentTreeIds = new Set(
                     currentTrees.map((tree) => tree.id)
                   );
-                  const linkedTreeCount = treeIds.filter((treeId) =>
+                  const linkedTreeCount = [...batchTreeIds].filter((treeId) =>
                     currentTreeIds.has(treeId)
                   ).length;
                   const approvedCarbonCount = estimateRows.filter(
@@ -1329,10 +1340,15 @@ export default function DataPage({
                                   ? "Sudah disimpan ke inventaris"
                                   : "Pratinjau · belum masuk inventaris",
                               ],
-                              ["Pohon dibuat", String(treeIds.length)],
+                              [
+                                "Pohon dibuat",
+                                remeasuredTreeIds.length
+                                  ? `${treeIds.length} · ${remeasuredTreeIds.length} diukur ulang`
+                                  : String(treeIds.length),
+                              ],
                               [
                                 "Terhubung ke inventaris aktif",
-                                `${linkedTreeCount}/${treeIds.length} pohon`,
+                                `${linkedTreeCount}/${batchTreeIds.size} pohon`,
                               ],
                               [
                                 "Pengamatan",
@@ -1395,7 +1411,7 @@ export default function DataPage({
                               ? "Data dari berkas ini sudah dibuat sebagai inventaris pohon."
                               : "Berkas ini baru tersimpan sebagai pratinjau. Belum ada pohon yang ditambahkan ke peta atau inventaris."}
                             {b.survey_id === survey?.id
-                              ? ` Batch ini berasal dari survei aktif dan ${linkedTreeCount} dari ${treeIds.length} pohonnya ditemukan pada inventaris aktif.`
+                              ? ` Batch ini berasal dari survei aktif dan ${linkedTreeCount} dari ${batchTreeIds.size} pohonnya ditemukan pada inventaris aktif.`
                               : " Batch ini berasal dari survei lain, bukan survei aktif."}
                             {carbonCount > 0
                               ? ` Ditemukan ${carbonCount} hasil karbon dari pohon batch ini, dengan ${approvedCarbonCount} hasil berstatus disetujui.`
