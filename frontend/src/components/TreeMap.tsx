@@ -65,6 +65,8 @@ type Props = {
   allTrees?: Tree[];
   selectedId: string | null;
   selectedPlotId?: string | null;
+  /** Zoom ke plot ini setiap kali seq berubah (dipicu dari Panel data). */
+  plotFocus?: { id: string; seq: number } | null;
   onSelect: (id: string) => void;
   onSelectPlot?: (id: string | null, fromTree?: boolean) => void;
   onCandidates: (ids: string[]) => void;
@@ -1514,6 +1516,33 @@ export default function TreeMap(props: Props) {
       { padding: 48, maxZoom: 21, duration: 900 }
     );
   }, [ready, props.multispectral?.focusSeq]);
+
+  // Zoom ke area plot yang dipilih pengguna dari Panel data.
+  const lastPlotFocusSeq = useRef(0);
+  useEffect(() => {
+    const map = mapRef.current;
+    const focus = props.plotFocus;
+    if (!ready || !map || !focus || focus.seq === lastPlotFocusSeq.current)
+      return;
+    const plot = plotInventory.find(
+      (item) => String(item.id) === String(focus.id)
+    );
+    // Inventaris plot di peta mungkin belum termuat; tunggu render berikutnya.
+    if (!plot) return;
+    lastPlotFocusSeq.current = focus.seq;
+    const polygon = plotPolygon(plot);
+    if (!polygon) return;
+    const bounds = new maplibregl.LngLatBounds();
+    polygon.forEach((point) => bounds.extend(point as [number, number]));
+    // Panel kanan (lebar 340 px) menutupi sisi kanan peta pada layar lebar.
+    const container = map.getContainer();
+    const wide = container.clientWidth >= 700 && container.clientHeight >= 300;
+    map.fitBounds(bounds, {
+      padding: wide ? { top: 70, right: 380, bottom: 80, left: 76 } : 40,
+      maxZoom: 21,
+      duration: 800,
+    });
+  }, [ready, props.plotFocus?.seq, plotInventory]);
 
   const selected = props.trees.find((t) => t.id === props.selectedId);
   const narrow = useWidth() < 560;

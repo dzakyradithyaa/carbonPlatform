@@ -59,6 +59,8 @@ type Props = {
   selectedTree?: Tree;
   selectedPlotId?: string | null;
   onSelectPlot?: (id: string | null) => void;
+  /** Dipanggil saat pengguna memilih plot dari dropdown, untuk zoom peta ke plot. */
+  onFocusPlot?: (id: string) => void;
   onAnalyzeCarbon: () => void;
   refresh: number;
   isTableExpanded: boolean;
@@ -771,7 +773,13 @@ export default function MapRightPanel(p: Props) {
               <div style={{ display: "grid", gap: 7 }}>
                 <select
                   value={selectedPlotId || ""}
-                  onChange={(event) => selectPlot(event.target.value || null)}
+                  onChange={(event) => {
+                    const id = event.target.value || null;
+                    selectPlot(id);
+                    // Hanya pilihan pengguna yang menggerakkan kamera; pemilihan
+                    // otomatis plot pertama saat data dimuat tidak memicu zoom.
+                    if (id) p.onFocusPlot?.(id);
+                  }}
                   style={{
                     width: "100%",
                     minHeight: 34,

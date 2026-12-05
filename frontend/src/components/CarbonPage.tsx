@@ -21,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Trees,
   TrendingUp,
   TriangleAlert,
@@ -181,6 +182,7 @@ export default function CarbonPage({
   const [useSelection, setUseSelection] = useState(
     Boolean(selectedTreeIds?.length)
   );
+  const [deleteTargets, setDeleteTargets] = useState<any[]>([]);
   const [observationTarget, setObservationTarget] = useState<Tree | null>(null);
   const [observationAction, setObservationAction] = useState<
     "approved" | "changes_requested" | null
@@ -420,6 +422,37 @@ export default function CarbonPage({
   const readyEstimateCount = survey
     ? estimates.filter(canApproveEstimate).length
     : 0;
+  // Results are duplicates when they repeat the same tree, observation revision,
+  // model and pool. Keep the best one per group (approved, current, newest).
+  const duplicateEstimateIds = useMemo(() => {
+    const groups = new Map<string, any[]>();
+    for (const estimate of estimates) {
+      const key = [
+        estimate.tree_id,
+        estimate.observation_id,
+        estimate.observation_revision,
+        estimate.model_id,
+        estimate.pool,
+        estimate.provenance?.historical_conditioning ? "conditioned" : "measured",
+      ].join("|");
+      groups.set(key, [...(groups.get(key) || []), estimate]);
+    }
+    const rank = (estimate: any) =>
+      (estimate.status === "approved" ? 2 : 0) + (estimate.stale ? 0 : 1);
+    const duplicates = new Set<string>();
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const [, ...rest] = [...group].sort(
+        (a, b) =>
+          rank(b) - rank(a) ||
+          new Date(b.created_at || 0).getTime() -
+            new Date(a.created_at || 0).getTime()
+      );
+      rest.forEach((estimate) => duplicates.add(estimate.id));
+    }
+    return duplicates;
+  }, [estimates]);
+  const duplicateEstimateCount = duplicateEstimateIds.size;
   const hasBiomassOutputs = estimates.some(
     (estimate) => estimate.biomass_kg != null
   );
@@ -523,6 +556,37 @@ export default function CarbonPage({
       setBusy(false);
     }
   }
+
+  async function deleteEstimates() {
+    if (!survey || !canReview || !deleteTargets.length) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      const result = await post<any>("/carbon/estimates/delete-batch", {
+        site_id: site.id,
+        survey_id: survey.id,
+        estimate_ids: deleteTargets.map((estimate) => estimate.id),
+        reason:
+          reason.trim() ||
+          (deleteTargets.length > 1
+            ? "Menghapus hasil perhitungan karbon duplikat."
+            : "Menghapus hasil perhitungan karbon."),
+      });
+      setModal("");
+      setDeleteTargets([]);
+      refreshAll();
+      notify(`${result.deleted_count || 0} hasil karbon berhasil dihapus.`);
+    } catch (deleteError: any) {
+      setActionError(deleteError.message || "Hasil karbon gagal dihapus.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const openDelete = (targets: any[]) => {
+    setDeleteTargets(targets);
+    open("delete-estimates");
+  };
 
   async function reviewModelOrEstimate() {
     if (!detail) return;
@@ -1958,6 +2022,23 @@ export default function CarbonPage({
                   {canReview && survey && (
                     <button
                       className="button secondary small"
+                      disabled={!duplicateEstimateCount || busy}
+                      title="Hapus hasil yang mengulang pohon, pengukuran, dan model yang sama"
+                      onClick={() =>
+                        openDelete(
+                          estimates.filter((estimate) =>
+                            duplicateEstimateIds.has(estimate.id)
+                          )
+                        )
+                      }
+                    >
+                      <Trash2 size={14} />
+                      Hapus duplikat ({duplicateEstimateCount})
+                    </button>
+                  )}
+                  {canReview && survey && (
+                    <button
+                      className="button secondary small"
                       onClick={() => open("import")}
                     >
                       <Plus size={14} />
@@ -2004,6 +2085,11 @@ export default function CarbonPage({
                             >
                               {estimate.tree_tag}
                             </button>
+                            {duplicateEstimateIds.has(estimate.id) && (
+                              <span className="carbon-duplicate-tag">
+                                Duplikat
+                              </span>
+                            )}
                           </td>
                           <td>{numberOrDash(estimate.carbon_kg)} kg C</td>
                           {hasBiomassOutputs && (
@@ -2066,6 +2152,16 @@ export default function CarbonPage({
                                     Final
                                   </span>
                                 )}
+                              {canReview && survey && (
+                                <button
+                                  className="text-button muted carbon-delete-button"
+                                  title="Hapus hasil ini"
+                                  onClick={() => openDelete([estimate])}
+                                >
+                                  <Trash2 size={13} />
+                                  Hapus
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2688,6 +2784,68 @@ export default function CarbonPage({
               onClick={reviewEstimatesBatch}
             >
               {busy ? "Menyetujui…" : `Setujui ${readyEstimateCount} hasil`}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {modal === "delete-estimates" && (
+        <Modal
+          title={
+            deleteTargets.length > 1
+              ? "Hapus hasil karbon duplikat"
+              : "Hapus hasil karbon"
+          }
+          subtitle={survey?.name}
+          onClose={() => setModal("")}
+        >
+          <div className="carbon-modal-intro">
+            <div className="carbon-modal-icon carbon-modal-icon-danger">
+              <Trash2 size={18} />
+            </div>
+            <p>
+              Anda akan menghapus{" "}
+              <strong>{deleteTargets.length} hasil karbon</strong>
+              {deleteTargets.length > 1
+                ? " yang mengulang pohon, pengukuran, dan model yang sama. Satu hasil terbaik per pohon tetap disimpan."
+                : ` untuk pohon ${deleteTargets[0]?.tree_tag || ""}.`}{" "}
+              Tindakan ini tidak dapat dibatalkan, tetapi isi hasil tetap
+              tercatat di log audit. Hasil yang dipakai baseline tidak dapat
+              dihapus.
+            </p>
+          </div>
+          {deleteTargets.some((estimate) => estimate.status === "approved") && (
+            <p className="carbon-row-hint">
+              {
+                deleteTargets.filter(
+                  (estimate) => estimate.status === "approved"
+                ).length
+              }{" "}
+              hasil yang akan dihapus sudah berstatus disetujui.
+            </p>
+          )}
+          <Field label="Alasan (opsional)">
+            <input
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder="Mis. analisis dijalankan dua kali"
+            />
+          </Field>
+          <ErrorNote message={actionError} />
+          <div className="modal-actions">
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={() => setModal("")}
+            >
+              Batal
+            </button>
+            <button
+              className="button primary carbon-danger-button"
+              disabled={busy || !deleteTargets.length}
+              onClick={deleteEstimates}
+            >
+              {busy ? "Menghapus…" : `Hapus ${deleteTargets.length} hasil`}
             </button>
           </div>
         </Modal>

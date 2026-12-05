@@ -1245,6 +1245,12 @@ export function MapToolbar(
 export default function MapPage(p: Props) {
   const isTablet = useIsCompact(900);
   const [selectedPlotId, setSelectedPlotId] = useState<string | null>(null);
+  // Permintaan zoom ke plot dari Panel data; seq naik setiap kali dipilih agar
+  // memilih ulang plot yang sama tetap mengarahkan kamera.
+  const [plotFocus, setPlotFocus] = useState<{
+    id: string;
+    seq: number;
+  } | null>(null);
   useEffect(() => {
     setSelectedPlotId(null);
   }, [p.surveyId]);
@@ -1542,6 +1548,7 @@ export default function MapPage(p: Props) {
                 allTrees={trees}
                 selectedId={selectedId}
                 selectedPlotId={selectedPlotId}
+                plotFocus={plotFocus}
                 onSelect={p.selectTree}
                 onSelectPlot={selectPlot}
                 // Bila beberapa fitur bertumpuk, pilih fitur paling atas; tidak membuka popup kandidat.
@@ -1661,6 +1668,12 @@ export default function MapPage(p: Props) {
                     selectedTree={p.selectedTree}
                     selectedPlotId={selectedPlotId}
                     onSelectPlot={(id) => selectPlot(id, false)}
+                    onFocusPlot={(id) =>
+                      setPlotFocus((prev) => ({
+                        id,
+                        seq: (prev?.seq ?? 0) + 1,
+                      }))
+                    }
                     onAnalyzeCarbon={() => p.navigate("carbon")}
                     refresh={p.refresh}
                     isTableExpanded={isTableExpanded}

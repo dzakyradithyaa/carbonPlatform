@@ -190,3 +190,27 @@ def test_batch_review_can_approve_one_plot_or_remaining_survey_observations(inve
         "reason": "Validasi seluruh pengukuran yang tersisa.",
     }))
     assert reviewed_all_remaining["approved_count"] == 1
+
+
+def test_delete_duplicate_estimates_keeps_baseline_inputs(carbon):
+    client = carbon["client"]
+    survey_id = carbon["surveys"][1]["id"]
+    payload = {"site_id": "site", "survey_id": survey_id, "model_id": carbon["model"]["id"], "idempotency_key": "duplicate-run"}
+    duplicate = ok(client.post('/api/carbon/runs', json=payload), 201)["estimate_ids"][0]
+    listed = ok(client.get('/api/carbon/estimates', params={"site_id": "site", "survey_id": survey_id}))
+    assert len(listed) == 2
+
+    body = {"site_id": "site", "survey_id": survey_id, "estimate_ids": [duplicate]}
+    assert client.post('/api/carbon/estimates/delete-batch', json={**body, "survey_id": carbon["surveys"][0]["id"]}).status_code == 422
+    result = ok(client.post('/api/carbon/estimates/delete-batch', json=body))
+    assert result["deleted_count"] == 1
+    remaining = ok(client.get('/api/carbon/estimates', params={"site_id": "site", "survey_id": survey_id}))
+    assert [e["id"] for e in remaining] == [carbon["estimates"][1]["id"]]
+    runs = ok(client.get('/api/carbon/runs', params={"site_id": "site"}))
+    assert all(duplicate not in run["estimate_ids"] for run in runs)
+    assert client.post('/api/carbon/estimates/delete-batch', json=body).status_code == 422
+
+    baseline_input = carbon["baseline"]["estimate_ids"][0]
+    blocked = client.post('/api/carbon/estimates/delete-batch',
+        json={"site_id": "site", "survey_id": carbon["surveys"][0]["id"], "estimate_ids": [baseline_input]})
+    assert blocked.status_code == 409 and "baseline" in blocked.json()["detail"]

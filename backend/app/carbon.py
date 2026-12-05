@@ -79,6 +79,22 @@ class BatchEstimateReviewInput(Input):
         return values
 
 
+class BatchEstimateDeleteInput(Input):
+    site_id: str
+    survey_id: str
+    estimate_ids: list[str] = Field(min_length=1, max_length=10000)
+    reason: str = Field(default="Menghapus hasil perhitungan karbon duplikat.", min_length=3, max_length=2000)
+
+    @field_validator("estimate_ids")
+    @classmethod
+    def unique_estimate_ids(cls, values):
+        if any(not value.strip() for value in values):
+            raise ValueError("Estimate IDs cannot be blank.")
+        if len(values) != len(set(values)):
+            raise ValueError("Duplicate estimate IDs are not allowed.")
+        return values
+
+
 class RunInput(Input):
     site_id: str
     survey_id: str
@@ -374,6 +390,51 @@ def review_estimates_batch(payload: BatchEstimateReviewInput, db: Session = Depe
         "skipped_count": len(skipped),
         "skipped": skipped,
     }
+
+
+@router.post("/carbon/estimates/delete-batch")
+def delete_estimates_batch(payload: BatchEstimateDeleteInput, db: Session = Depends(get_db), user=Depends(require_reviewer)):
+    """Delete carbon estimates (e.g. duplicate runs) that no frozen record depends on.
+
+    Estimates referenced by a baseline, used as a historical prior, or replaced by a
+    conditioned estimate are kept so frozen comparisons stay traceable. The full
+    estimate is written to the audit log before removal.
+    """
+    ensure_site_access(db, user, payload.site_id)
+    survey_for_site(db, payload.survey_id, payload.site_id)
+    records = {estimate.id: estimate for estimate in db.scalars(
+        select(CarbonEstimate).where(CarbonEstimate.id.in_(payload.estimate_ids)))}
+    if len(records) != len(payload.estimate_ids):
+        raise HTTPException(422, "Sebagian hasil sudah tidak ada. Muat ulang data lalu coba lagi.")
+    if any(e.site_id != payload.site_id or e.survey_id != payload.survey_id for e in records.values()):
+        raise HTTPException(422, "Semua hasil harus berasal dari lokasi dan survei yang dipilih.")
+
+    targets = set(records)
+    protected: dict[str, str] = {}
+    for baseline in db.scalars(select(CarbonBaseline).where(CarbonBaseline.site_id == payload.site_id)):
+        for estimate_id in targets.intersection(baseline.estimate_ids or []):
+            protected.setdefault(estimate_id, f"Dipakai oleh baseline '{baseline.name}' v{baseline.version}.")
+    for other in db.scalars(select(CarbonEstimate).where(CarbonEstimate.site_id == payload.site_id)):
+        if other.id in targets:
+            continue
+        prior_id = (other.provenance or {}).get("historical_conditioning", {}).get("prior_estimate_id")
+        if prior_id in targets:
+            protected.setdefault(prior_id, "Dipakai sebagai prior historis oleh hasil lain.")
+        if other.supersedes_id in targets:
+            protected.setdefault(other.supersedes_id, "Sudah digantikan oleh hasil terkondisi; hapus hasil tersebut lebih dulu.")
+    if protected:
+        tags = {t.id: t.tag for t in db.scalars(select(Tree).where(Tree.id.in_({records[i].tree_id for i in protected})))}
+        detail = "; ".join(f"{tags.get(records[i].tree_id, records[i].tree_id)}: {why}" for i, why in protected.items())
+        raise HTTPException(409, f"Hasil berikut tidak dapat dihapus. {detail}")
+
+    for estimate in records.values():
+        _audit(db, user, estimate.site_id, "carbon_estimate_deleted", None, payload.reason, columns(estimate), estimate.tree_id)
+        db.delete(estimate)
+    for run in db.scalars(select(CarbonRun).where(CarbonRun.site_id == payload.site_id)):
+        if targets.intersection(run.estimate_ids or []):
+            run.estimate_ids = [estimate_id for estimate_id in run.estimate_ids if estimate_id not in targets]
+    db.commit()
+    return {"deleted_count": len(targets), "deleted_ids": payload.estimate_ids}
 
 
 @router.post("/carbon/estimates/import", status_code=201)

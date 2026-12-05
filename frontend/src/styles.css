@@ -5818,6 +5818,32 @@ pre {
   font-size: 10px;
   line-height: 1.35;
 }
+.carbon-duplicate-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fff4e5;
+  color: #9a5b13;
+  font-size: 10px;
+  font-weight: 650;
+  vertical-align: middle;
+}
+.carbon-delete-button:hover {
+  color: #b42318;
+}
+.carbon-modal-icon.carbon-modal-icon-danger {
+  background: #fff1f0;
+  color: #b42318;
+}
+.button.primary.carbon-danger-button {
+  background: #b42318;
+  border-color: #b42318;
+}
+.button.primary.carbon-danger-button:hover:not(:disabled) {
+  background: #912018;
+  border-color: #912018;
+}
 .carbon-approved-label {
   display: inline-flex;
   align-items: center;
