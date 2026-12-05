@@ -217,6 +217,7 @@ export default function DataPage({
   const [layers, setLayers] = useState<any[]>([]);
   const [lidarScans, setLidarScans] = useState<any[]>([]);
   const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
+  const [deletingMultispectral, setDeletingMultispectral] = useState(false);
   const [layersLoading, setLayersLoading] = useState(false);
   const [imports, setImports] = useState<any[]>([]);
   const [carbonEstimates, setCarbonEstimates] = useState<any[]>([]);
@@ -230,9 +231,17 @@ export default function DataPage({
   const [refresh, setRefresh] = useState(0);
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [expandedSurveyIds, setExpandedSurveyIds] = useState<string[]>([]);
+  const [surveySearch, setSurveySearch] = useState("");
   const [hoveredAction, setHoveredAction] = useState<string | null>(null);
   const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
   const canEdit = user.role !== "viewer";
+  const filteredSurveys = surveys.filter((item) => {
+    const keyword = surveySearch.trim().toLowerCase();
+    if (!keyword) return true;
+    return [item.name, item.status, item.notes, item.acquired_at]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword));
+  });
 
   useEffect(() => {
     let active = true;
@@ -356,6 +365,37 @@ export default function DataPage({
     }
   }
 
+  async function deleteMultispectral() {
+    if (!survey || !canEdit || deletingMultispectral) return;
+    if (
+      !window.confirm(
+        `Hapus data multispektral dari survei "${survey.name}"?\n\nBerkas raster multispektral dan aset turunannya yang terkait akan dihapus. Tindakan ini tidak dapat dibatalkan.`
+      )
+    )
+      return;
+
+    setDeletingMultispectral(true);
+    setError("");
+    try {
+      await api<any>(
+        `/surveys/${encodeURIComponent(survey.id)}/multispectral`,
+        {
+          method: "DELETE",
+        }
+      );
+      setLayers((current) =>
+        current.filter((layer) => !layer.is_native_raster)
+      );
+      setRefresh((value) => value + 1);
+      notify("Data multispektral berhasil dihapus.");
+      onRefresh();
+    } catch (e: any) {
+      setError(e?.message || "Gagal menghapus data multispektral.");
+    } finally {
+      setDeletingMultispectral(false);
+    }
+  }
+
   async function deleteLidarScan(scan: any) {
     if (
       !canEdit ||
@@ -417,28 +457,34 @@ export default function DataPage({
   return (
     <div
       style={{
-        padding: isMobile ? "14px 12px 28px" : "20px 24px 36px",
-        maxWidth: 1320,
+        padding: isMobile ? "12px 12px 24px" : "14px 18px 14px",
+        width: "100%",
+        height: isMobile ? "auto" : "100%",
+        minHeight: isMobile ? "100%" : 0,
+        maxHeight: isMobile ? "none" : "100%",
+        boxSizing: "border-box",
+        overflow: isMobile ? "visible" : "hidden",
         margin: "0 auto",
         fontFamily: FONT_STACK,
         color: "#252b31",
         display: "flex",
         flexDirection: "column",
-        gap: 18,
+        gap: 12,
       }}
     >
       {/* Header Satu Halaman */}
       <div
         style={{
           display: "flex",
-          alignItems: isMobile ? "flex-start" : "center",
+          alignItems: isMobile ? "stretch" : "center",
           justifyContent: "space-between",
           flexDirection: isMobile ? "column" : "row",
-          gap: 12,
-          padding: isMobile ? "14px" : "16px 20px",
+          gap: isMobile ? 10 : 12,
+          padding: isMobile ? "14px 13px" : "16px 20px",
           background: "#ffffff",
           border: "1px solid #e1e4e7",
           borderRadius: 10,
+          flex: "none",
         }}
       >
         <div style={{ minWidth: 0 }}>
@@ -462,7 +508,7 @@ export default function DataPage({
               color: "#191919",
             }}
           >
-            Survei &amp; Sumber Data
+            Data Survei &amp; Pemindaian
           </h2>
           <p
             style={{
@@ -471,8 +517,7 @@ export default function DataPage({
               color: "#657079",
             }}
           >
-            Pilih survei aktif, impor inventaris pohon, atau hubungkan lapisan
-            peta kawasan.
+            Kelola survei dan berkas pemindaian kawasan dalam satu tempat.
           </p>
         </div>
 
@@ -483,6 +528,7 @@ export default function DataPage({
               alignItems: "center",
               gap: 8,
               width: isMobile ? "100%" : "auto",
+              flexWrap: isMobile ? "wrap" : "nowrap",
             }}
           >
             <SecondaryCta
@@ -504,21 +550,28 @@ export default function DataPage({
         )}
       </div>
 
-      <ErrorNote message={error} />
+      {error && (
+        <div style={{ flex: "none" }}>
+          <ErrorNote message={error} />
+        </div>
+      )}
 
-      {/* Bagian 1: Kampanye Survei */}
+      {/* Daftar survei: strip horizontal tanpa container besar */}
       <section
         style={{
           display: "flex",
           flexDirection: "column",
-          gap: 10,
+          gap: 9,
+          minWidth: 0,
+          padding: isMobile ? "2px 0" : "2px 0 4px",
         }}
       >
         <div
           style={{
             display: "flex",
-            alignItems: "center",
+            alignItems: isMobile ? "stretch" : "center",
             justifyContent: "space-between",
+            flexDirection: isMobile ? "column" : "row",
             gap: 8,
           }}
         >
@@ -531,7 +584,7 @@ export default function DataPage({
                 color: "#191919",
               }}
             >
-              Kampanye survei
+              Daftar survei
             </h3>
             <span
               style={{
@@ -543,25 +596,62 @@ export default function DataPage({
                 fontWeight: 700,
               }}
             >
-              {surveys.length}
+              {filteredSurveys.length}/{surveys.length}
             </span>
           </div>
-          <span style={{ fontSize: 11.5, color: "#737c84" }}>
-            Terurut berdasarkan waktu akuisisi
-          </span>
+          <div
+            style={{
+              position: "relative",
+              width: isMobile ? "100%" : 250,
+              flex: "none",
+            }}
+          >
+            <Search
+              size={14}
+              style={{
+                position: "absolute",
+                left: 10,
+                top: "50%",
+                transform: "translateY(-50%)",
+                color: "#87919a",
+              }}
+            />
+            <input
+              type="search"
+              value={surveySearch}
+              onChange={(event) => setSurveySearch(event.target.value)}
+              placeholder="Cari nama atau status survei..."
+              aria-label="Cari survei"
+              style={{
+                ...inputStyle,
+                height: 34,
+                paddingLeft: 31,
+                fontSize: 12,
+                borderRadius: 8,
+              }}
+            />
+          </div>
         </div>
 
-        {surveys.length > 0 ? (
+        {filteredSurveys.length > 0 ? (
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: isMobile
-                ? "1fr"
-                : "repeat(auto-fill, minmax(min(100%, 250px), 1fr))",
-              gap: 12,
+              gridAutoFlow: "column",
+              gridAutoColumns: isMobile
+                ? "minmax(176px, 44vw)"
+                : "minmax(190px, 220px)",
+              gridTemplateRows: "minmax(0, 1fr)",
+              gap: 9,
+              overflowX: "auto",
+              overflowY: "hidden",
+              padding: "1px 1px 7px",
+              scrollSnapType: "x proximity",
+              overscrollBehaviorX: "contain",
+              WebkitOverflowScrolling: "touch",
             }}
           >
-            {surveys.map((s) => {
+            {filteredSurveys.map((s) => {
               const isSelected = survey?.id === s.id;
               const isHovered = hoveredCard === s.id;
               const isExpanded = expandedSurveyIds.includes(s.id);
@@ -571,7 +661,10 @@ export default function DataPage({
                   onMouseEnter={() => setHoveredCard(s.id)}
                   onMouseLeave={() => setHoveredCard(null)}
                   style={{
-                    background: "#ffffff",
+                    minWidth: 0,
+                    minHeight: 104,
+                    padding: "9px 10px",
+                    borderRadius: 9,
                     border: `1.5px solid ${
                       isSelected
                         ? DARK_GREEN
@@ -579,17 +672,14 @@ export default function DataPage({
                         ? "#b9c2ca"
                         : "#e1e4e7"
                     }`,
-                    borderRadius: 10,
-                    padding: "11px 13px",
+                    background: isSelected ? "#f7fbf8" : "#ffffff",
                     display: "flex",
                     flexDirection: "column",
-                    gap: 8,
-                    minWidth: 0,
+                    gap: 6,
+                    scrollSnapAlign: "start",
                     boxShadow: isSelected
-                      ? "0 4px 14px rgba(30, 86, 49, 0.08)"
+                      ? "0 2px 8px rgba(30, 86, 49, 0.07)"
                       : "none",
-                    transition:
-                      "border-color 0.15s ease, box-shadow 0.15s ease",
                   }}
                 >
                   <div
@@ -597,118 +687,94 @@ export default function DataPage({
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 8,
+                      gap: 6,
                     }}
                   >
                     <div
                       style={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: 8,
-                        background: isSelected ? DARK_GREEN_SOFT : "#f3f5f7",
-                        color: isSelected ? DARK_GREEN : "#4b5563",
-                        display: "grid",
-                        placeItems: "center",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        minWidth: 0,
                       }}
                     >
-                      <CalendarDays size={18} />
+                      <CalendarDays
+                        size={14}
+                        color={isSelected ? DARK_GREEN : "#68717a"}
+                      />
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          color: "#68717a",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {s.acquired_at
+                          ? formatDate(s.acquired_at)
+                          : "Tanggal belum diketahui"}
+                      </span>
                     </div>
                     <Badge value={s.status} />
                   </div>
-
-                  <div>
-                    <h4
-                      style={{
-                        margin: 0,
-                        fontSize: 14.5,
-                        fontWeight: 700,
-                        color: "#191919",
-                      }}
-                    >
-                      {s.name}
-                    </h4>
+                  <h4
+                    style={{
+                      margin: 0,
+                      fontSize: 12.5,
+                      lineHeight: 1.3,
+                      fontWeight: 700,
+                      color: "#191919",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    title={s.name}
+                  >
+                    {s.name}
+                  </h4>
+                  {isExpanded && (
                     <p
                       style={{
-                        margin: "3px 0 0",
-                        fontSize: 11.5,
+                        margin: 0,
+                        fontSize: 10.5,
+                        lineHeight: 1.35,
                         color: "#68717a",
                       }}
                     >
-                      {s.acquired_at
-                        ? formatDate(s.acquired_at)
-                        : "Tanggal akuisisi belum diketahui"}
-                      {s.is_demo && " · Data sintetis"}
+                      {s.notes || "Belum ada catatan survei."}
                     </p>
-                  </div>
-
-                  {isExpanded && (
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        lineHeight: 1.45,
-                        color: s.notes ? "#4b5563" : "#8c96a0",
-                        padding: "8px 9px",
-                        borderRadius: 7,
-                        background: "#f7f9f8",
-                      }}
-                    >
-                      {s.notes || "Belum ada catatan kampanye."}
-                    </div>
                   )}
-
                   <div
                     style={{
-                      paddingTop: 10,
-                      borderTop: "1px solid #eef0f2",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: 8,
+                      gap: 5,
+                      marginTop: "auto",
+                      paddingTop: 5,
+                      borderTop: "1px solid #eef0f2",
                     }}
                   >
                     <button
                       type="button"
                       onClick={() => onSelect(s.id)}
-                      onMouseEnter={() => setHoveredAction(`use-${s.id}`)}
-                      onMouseLeave={() => setHoveredAction(null)}
                       style={{
-                        height: 30,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "0 10px",
+                        height: 26,
+                        padding: "0 8px",
                         borderRadius: 6,
                         border: `1px solid ${
                           isSelected ? DARK_GREEN : "#d5dbe0"
                         }`,
-                        background: isSelected
-                          ? DARK_GREEN_SOFT
-                          : hoveredAction === `use-${s.id}`
-                          ? DARK_GREEN_TINT
-                          : "#ffffff",
-                        color:
-                          isSelected || hoveredAction === `use-${s.id}`
-                            ? DARK_GREEN
-                            : "#252b31",
+                        background: isSelected ? DARK_GREEN_SOFT : "#ffffff",
+                        color: isSelected ? DARK_GREEN : "#374151",
                         fontFamily: "inherit",
-                        fontSize: 12,
+                        fontSize: 10.5,
                         fontWeight: 600,
                         cursor: "pointer",
-                        transition:
-                          "background-color 0.15s ease, color 0.15s ease",
+                        whiteSpace: "nowrap",
                       }}
                     >
-                      {isSelected ? (
-                        <>
-                          <CheckCircle2 size={14} /> Survei aktif
-                        </>
-                      ) : (
-                        <>
-                          Gunakan survei <ArrowUpRight size={14} />
-                        </>
-                      )}
+                      {isSelected ? "✓ Aktif" : "Gunakan"}
                     </button>
-
                     <button
                       type="button"
                       onClick={() =>
@@ -719,18 +785,17 @@ export default function DataPage({
                         )
                       }
                       style={{
-                        height: 30,
-                        padding: "0 7px",
+                        height: 26,
+                        padding: "0 5px",
                         border: 0,
                         background: "transparent",
                         color: "#68717a",
                         fontFamily: "inherit",
-                        fontSize: 11.5,
-                        fontWeight: 600,
+                        fontSize: 10.5,
                         cursor: "pointer",
                       }}
                     >
-                      {isExpanded ? "Ringkas" : "Detail"}
+                      {isExpanded ? "Tutup" : "Detail"}
                     </button>
                     {canEdit && (
                       <button
@@ -739,31 +804,18 @@ export default function DataPage({
                           setEditing(s);
                           setDialog("survey");
                         }}
-                        onMouseEnter={() => setHoveredAction(`edit-${s.id}`)}
-                        onMouseLeave={() => setHoveredAction(null)}
                         style={{
-                          height: 30,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 5,
-                          padding: "0 9px",
-                          borderRadius: 6,
+                          height: 26,
+                          padding: "0 5px",
                           border: 0,
-                          background:
-                            hoveredAction === `edit-${s.id}`
-                              ? "#f3f4f6"
-                              : "transparent",
-                          color:
-                            hoveredAction === `edit-${s.id}`
-                              ? DARK_GREEN
-                              : "#68717a",
+                          background: "transparent",
+                          color: "#68717a",
                           fontFamily: "inherit",
-                          fontSize: 12,
-                          fontWeight: 600,
+                          fontSize: 10.5,
                           cursor: "pointer",
                         }}
                       >
-                        <Pencil size={13} /> Edit
+                        <Pencil size={12} />
                       </button>
                     )}
                   </div>
@@ -772,41 +824,46 @@ export default function DataPage({
             })}
           </div>
         ) : (
-          <div
-            style={{
-              background: "#ffffff",
-              border: "1px solid #e1e4e7",
-              borderRadius: 10,
-              padding: 20,
-            }}
-          >
-            <Empty title="Mulai dengan survei pertama">
-              Buat kampanye survei untuk mengelompokkan pengamatan lapangan dan
-              data pemindaian.
-            </Empty>
+          <div style={{ padding: "12px 0", color: "#68717a", fontSize: 12 }}>
+            {surveys.length
+              ? "Survei tidak ditemukan. Coba kata kunci lain."
+              : "Belum ada survei. Buat survei baru untuk mulai mengelola data."}
           </div>
         )}
       </section>
 
-      {/* Bagian 2: Lapisan Peta & Riwayat Impor (2 Kolom Sejajar) */}
+      {/* Tiga panel data berukuran ringkas */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
-          gap: 14,
-          alignItems: "start",
+          gridTemplateColumns: isMobile
+            ? "minmax(0, 1fr)"
+            : "repeat(3, minmax(0, 1fr))",
+          gap: 10,
+          alignItems: "stretch",
+          flex: isMobile ? "none" : "1 1 0",
+          minHeight: isMobile ? "auto" : 0,
+          minWidth: 0,
         }}
       >
-        {/* Lapisan Peta */}
+        {/* Tiga kartu data: multispektral, LiDAR, dan riwayat unggahan */}
+        {/* Data multispektral */}
         <section
           style={{
             background: "#ffffff",
             border: "1px solid #e1e4e7",
             borderRadius: 10,
-            padding: "16px",
+            padding: isMobile ? 11 : 12,
             display: "flex",
             flexDirection: "column",
             gap: 12,
+            minWidth: 0,
+            minHeight: 0,
+            height: isMobile ? "auto" : "100%",
+            flex: isMobile ? "none" : 1,
+            overflowY: "auto",
+            maxHeight: isMobile ? 210 : "none",
+            overscrollBehavior: "contain",
           }}
         >
           <div
@@ -829,7 +886,7 @@ export default function DataPage({
               }}
             >
               <Layers size={16} style={{ color: DARK_GREEN }} />
-              <span>Lapisan peta</span>
+              <span>File multispektral</span>
             </h3>
 
             {canEdit && (
@@ -922,6 +979,30 @@ export default function DataPage({
                     </small>
                   </div>
                   <Badge value="ready" />
+                  {canEdit && l.is_native_raster && (
+                    <button
+                      type="button"
+                      disabled={deletingMultispectral}
+                      onClick={deleteMultispectral}
+                      title="Hapus data multispektral"
+                      aria-label="Hapus data multispektral"
+                      style={{
+                        width: 30,
+                        height: 30,
+                        border: "1px solid #f1caca",
+                        borderRadius: 6,
+                        background: "#fff7f7",
+                        color: "#b42318",
+                        display: "grid",
+                        placeItems: "center",
+                        cursor: deletingMultispectral ? "wait" : "pointer",
+                        opacity: deletingMultispectral ? 0.55 : 1,
+                        flex: "none",
+                      }}
+                    >
+                      {deletingMultispectral ? "…" : <Trash2 size={14} />}
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -935,14 +1016,32 @@ export default function DataPage({
             >
               {survey
                 ? "GeoTIFF yang sudah diunggah dan layer yang didaftarkan untuk survei aktif akan muncul di sini."
-                : "Pilih kampanye survei untuk melihat lapisan peta yang terhubung."}
+                : "Pilih survei untuk melihat berkas multispektral yang terhubung."}
             </Empty>
           )}
+        </section>
 
+        {/* File LiDAR */}
+        <section
+          style={{
+            background: "#ffffff",
+            border: "1px solid #e1e4e7",
+            borderRadius: 10,
+            padding: isMobile ? 11 : 12,
+            display: "flex",
+            flexDirection: "column",
+            gap: 9,
+            minWidth: 0,
+            minHeight: 0,
+            height: isMobile ? "auto" : "100%",
+            flex: isMobile ? "none" : 1,
+            maxHeight: isMobile ? 210 : "none",
+            overflowY: "auto",
+            overscrollBehavior: "contain",
+          }}
+        >
           <div
             style={{
-              borderTop: "1px solid #e8ece9",
-              paddingTop: 12,
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -956,13 +1055,13 @@ export default function DataPage({
               }}
             >
               <strong style={{ fontSize: 12.5, color: "#252b31" }}>
-                Layer LiDAR
+                File LiDAR
               </strong>
               <Badge value={String(lidarScans.length)} />
             </div>
             {!survey ? (
               <small style={{ color: "#68717a", fontSize: 11.5 }}>
-                Pilih survei untuk melihat scan LiDAR.
+                Pilih survei untuk melihat berkas LiDAR.
               </small>
             ) : lidarScans.length ? (
               lidarScans.map((scan) => (
@@ -1038,22 +1137,29 @@ export default function DataPage({
               ))
             ) : (
               <small style={{ color: "#68717a", fontSize: 11.5 }}>
-                Belum ada scan LiDAR pada survei ini.
+                Belum ada berkas LiDAR untuk survei ini.
               </small>
             )}
           </div>
         </section>
 
-        {/* Riwayat Impor */}
+        {/* Riwayat unggahan */}
         <section
           style={{
             background: "#ffffff",
             border: "1px solid #e1e4e7",
             borderRadius: 10,
-            padding: "16px",
+            padding: isMobile ? 11 : 12,
             display: "flex",
             flexDirection: "column",
-            gap: 12,
+            gap: 9,
+            minWidth: 0,
+            minHeight: 0,
+            height: isMobile ? "auto" : "100%",
+            flex: isMobile ? "none" : 1,
+            maxHeight: isMobile ? 210 : "none",
+            overflowY: "auto",
+            overscrollBehavior: "contain",
           }}
         >
           <div
@@ -1076,7 +1182,7 @@ export default function DataPage({
               }}
             >
               <FileSpreadsheet size={16} style={{ color: DARK_GREEN }} />
-              <span>Riwayat impor</span>
+              <span>Riwayat unggahan</span>
             </h3>
 
             {survey && (
@@ -1576,13 +1682,13 @@ export default function DataPage({
                     .includes(q)
                 );
               }).length === 0 && (
-                <Empty title="Riwayat tidak ditemukan">
+                <Empty title="Tidak ada riwayat yang cocok">
                   Coba kata kunci lain.
                 </Empty>
               )}
             </div>
           ) : (
-            <Empty title="Belum ada riwayat impor">
+            <Empty title="Belum ada riwayat unggahan">
               Unggah berkas Excel, CSV, atau GeoJSON untuk menambahkan data
               pohon secara massal.
             </Empty>
@@ -1598,7 +1704,7 @@ export default function DataPage({
           onClose={() => setDialog("")}
           onSaved={() => {
             saved();
-            notify("Kampanye survei tersimpan.");
+            notify("Survei berhasil disimpan.");
           }}
         />
       )}
@@ -1689,7 +1795,7 @@ export function SurveyModal({
 
   return (
     <Modal
-      title={existing ? "Edit kampanye survei" : "Buat survei baru"}
+      title={existing ? "Edit survei" : "Buat survei baru"}
       subtitle={site.name}
       onClose={onClose}
     >
@@ -1790,7 +1896,7 @@ export function SurveyModal({
             }}
           >
             <div>
-              <label style={labelTitleStyle}>Status kampanye</label>
+              <label style={labelTitleStyle}>Status survei</label>
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
