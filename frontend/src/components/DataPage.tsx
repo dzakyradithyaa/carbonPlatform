@@ -215,6 +215,8 @@ export default function DataPage({
   const isMobile = useIsCompact(768);
   const [dialog, setDialog] = useState("");
   const [layers, setLayers] = useState<any[]>([]);
+  const [lidarScans, setLidarScans] = useState<any[]>([]);
+  const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
   const [layersLoading, setLayersLoading] = useState(false);
   const [imports, setImports] = useState<any[]>([]);
   const [carbonEstimates, setCarbonEstimates] = useState<any[]>([]);
@@ -250,8 +252,9 @@ export default function DataPage({
         api<any>(
           `/surveys/${encodeURIComponent(survey.id)}/multispectral`
         ).catch(() => null),
+        api<any[]>(`/scans?${query({ site_id: site.id })}`).catch(() => []),
       ])
-        .then(([registeredLayers, raster]) => {
+        .then(([registeredLayers, raster, scans]) => {
           if (!active) return;
           const merged = [
             ...(Array.isArray(registeredLayers) ? registeredLayers : []),
@@ -273,6 +276,11 @@ export default function DataPage({
           // Hindari duplikasi jika sumber yang sama juga pernah didaftarkan
           // sebagai DatasetLayer.
           const seen = new Set<string>();
+          setLidarScans(
+            (Array.isArray(scans) ? scans : []).filter(
+              (scan) => scan.survey_id === survey.id && !scan.is_demo
+            )
+          );
           setLayers(
             merged.filter((layer) => {
               if (layer.survey_id !== survey.id) return false;
@@ -294,6 +302,7 @@ export default function DataPage({
         });
     } else {
       setLayers([]);
+      setLidarScans([]);
       setLayersLoading(false);
     }
 
@@ -344,6 +353,30 @@ export default function DataPage({
       setError(e?.message || "Detail riwayat impor gagal dimuat.");
     } finally {
       setLoadingImportId(null);
+    }
+  }
+
+  async function deleteLidarScan(scan: any) {
+    if (
+      !canEdit ||
+      !window.confirm(
+        `Hapus scan LiDAR "${scan.name}"?\n\nBerkas LAS/LAZ, hasil analisis, registrasi, anotasi, dan tautan pohon dari scan ini akan dihapus. Tindakan tidak dapat dibatalkan.`
+      )
+    )
+      return;
+    setDeletingScanId(scan.id);
+    setError("");
+    try {
+      await api<any>(`/scans/${encodeURIComponent(scan.id)}`, {
+        method: "DELETE",
+      });
+      setLidarScans((current) => current.filter((item) => item.id !== scan.id));
+      notify("Scan LiDAR dan aset terkait berhasil dihapus.");
+      onRefresh();
+    } catch (e: any) {
+      setError(e?.message || "Gagal menghapus scan LiDAR.");
+    } finally {
+      setDeletingScanId(null);
     }
   }
 
@@ -905,6 +938,110 @@ export default function DataPage({
                 : "Pilih kampanye survei untuk melihat lapisan peta yang terhubung."}
             </Empty>
           )}
+
+          <div
+            style={{
+              borderTop: "1px solid #e8ece9",
+              paddingTop: 12,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <strong style={{ fontSize: 12.5, color: "#252b31" }}>
+                Layer LiDAR
+              </strong>
+              <Badge value={String(lidarScans.length)} />
+            </div>
+            {!survey ? (
+              <small style={{ color: "#68717a", fontSize: 11.5 }}>
+                Pilih survei untuk melihat scan LiDAR.
+              </small>
+            ) : lidarScans.length ? (
+              lidarScans.map((scan) => (
+                <div
+                  key={scan.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "9px 11px",
+                    borderRadius: 8,
+                    background: "#f8faf9",
+                    border: "1px solid #eaeeec",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 7,
+                      background: DARK_GREEN_SOFT,
+                      color: DARK_GREEN,
+                      display: "grid",
+                      placeItems: "center",
+                      flex: "none",
+                    }}
+                  >
+                    <Layers size={16} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong
+                      style={{
+                        display: "block",
+                        fontSize: 12.5,
+                        color: "#191919",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {scan.name}
+                    </strong>
+                    <small style={{ fontSize: 11, color: "#68717a" }}>
+                      LiDAR ·{" "}
+                      {Number(scan.point_count || 0).toLocaleString("id-ID")}{" "}
+                      titik · {scan.crs || "CRS belum dicatat"}
+                    </small>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      disabled={deletingScanId === scan.id}
+                      onClick={() => deleteLidarScan(scan)}
+                      title="Hapus scan LiDAR"
+                      aria-label={`Hapus ${scan.name}`}
+                      style={{
+                        width: 30,
+                        height: 30,
+                        border: "1px solid #f1caca",
+                        borderRadius: 6,
+                        background: "#fff7f7",
+                        color: "#b42318",
+                        display: "grid",
+                        placeItems: "center",
+                        cursor: deletingScanId === scan.id ? "wait" : "pointer",
+                        flex: "none",
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              ))
+            ) : (
+              <small style={{ color: "#68717a", fontSize: 11.5 }}>
+                Belum ada scan LiDAR pada survei ini.
+              </small>
+            )}
+          </div>
         </section>
 
         {/* Riwayat Impor */}

@@ -1300,6 +1300,9 @@ export default function MapPage(p: Props) {
   const refreshRef = useRef(p.refresh);
   refreshRef.current = p.refresh;
 
+  const layersRef = useRef(p.layers);
+  layersRef.current = p.layers;
+
   useEffect(() => {
     const handleImported = (event: Event) => {
       const msg = (event as CustomEvent<string>).detail;
@@ -1363,7 +1366,7 @@ export default function MapPage(p: Props) {
         } else {
           // Fallback jika backend menyimpan GeoTIFF sebagai layer umum.
           // Prioritaskan orthophoto/RGB agar foto udara tetap menjadi dasar peta.
-          const rasterLayers = p.layers.filter(
+          const rasterLayers = layersRef.current.filter(
             (l) => l.survey_id === p.surveyId && Boolean(l.tile_url)
           );
           const fallbackLayer =
@@ -1383,7 +1386,7 @@ export default function MapPage(p: Props) {
       });
 
     return () => controller.abort();
-  }, [p.surveyId, p.refresh, p.layers]);
+  }, [p.surveyId, p.refresh]);
 
   const activeScanId = scans.some((scan) => scan.id === p.scanId)
     ? p.scanId
