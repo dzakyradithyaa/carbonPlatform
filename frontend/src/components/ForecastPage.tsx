@@ -139,6 +139,12 @@ const BAND = "#dcebe1";
 const year = (value?: string | null) => (value ? value.slice(0, 4) : "—");
 const num = (value: number | null | undefined, digits = 1) =>
   formatNumber(value ?? null, digits);
+const median = (values: number[]) => {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (!sorted.length) return null;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
 const withUnit = (value: number | null | undefined, unit: string, digits = 1) =>
   value == null || !Number.isFinite(value) ? "—" : `${formatNumber(value, digits)} ${unit}`;
 /** DBH terukur terakhir, juga untuk pohon yang riwayatnya belum cukup. */
@@ -472,12 +478,18 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
     rows[0];
   const finalYear = year(data?.targets[data.targets.length - 1]);
   const okRows = (data?.trees || []).filter((r) => r.status === "ok" && r.fit);
-  const rates = okRows.map((r) => r.fit!.dbh_growth_cm_per_year).sort((a, b) => a - b);
-  const medianRate = rates.length
-    ? rates.length % 2
-      ? rates[(rates.length - 1) / 2]
-      : (rates[rates.length / 2 - 1] + rates[rates.length / 2]) / 2
-    : null;
+  const rates = okRows.map((r) => r.fit!.dbh_growth_cm_per_year);
+  const medianRate = median(rates);
+  // Laju karbon per pohon = rata-rata pertambahan karbon per tahun dari pengukuran terakhir
+  // sampai titik prakiraan terakhir. Hanya pohon dengan tren sendiri, sama seperti median laju DBH.
+  const carbonRates = okRows.flatMap((r) => {
+    const end = r.forecast[r.forecast.length - 1];
+    const now = r.current?.carbon_kg;
+    return end && end.carbon_kg != null && now != null && end.years_ahead > 0
+      ? [(end.carbon_kg - now) / end.years_ahead]
+      : [];
+  });
+  const medianCarbonRate = median(carbonRates);
   const totalEnd = data?.summary.carbon_series[data.summary.carbon_series.length - 1]?.carbon_kg ?? null;
   const totalNow = data?.summary.carbon_current_kg ?? null;
 
@@ -632,7 +644,10 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
         </Empty>
       ) : (
         <div style={{ opacity: loading ? 0.6 : 1, transition: "opacity .15s" }}>
-          <div className="stats-grid">
+          <div
+            className="stats-grid"
+            style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 150px), 1fr))" }}
+          >
             <div className="stat-card">
               <div className="stat-title">
                 <Trees size={17} /> Pohon diprakirakan
@@ -655,6 +670,20 @@ export default function ForecastPage({ site, selectedTreeId, onSelectTree, onOpe
                 <small> cm/tahun</small>
               </strong>
               <span>Dari {rates.length} pohon yang diprakirakan</span>
+            </div>
+            <div className="stat-card">
+              <div className="stat-title">
+                <Leaf size={17} /> Median laju karbon
+              </div>
+              <strong>
+                {num(medianCarbonRate, 2)}
+                <small> kg C/tahun</small>
+              </strong>
+              <span>
+                {data.model
+                  ? `Rata-rata per tahun hingga ${finalYear} · ${carbonRates.length} pohon`
+                  : "Belum ada model karbon disetujui"}
+              </span>
             </div>
             <div className="stat-card">
               <div className="stat-title">
