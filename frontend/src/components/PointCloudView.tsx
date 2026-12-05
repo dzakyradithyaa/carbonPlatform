@@ -595,7 +595,8 @@ export default function PointCloudView({
               : `&classes=${encodeURIComponent(classesKey)}`;
           const page: CloudPage = await api(
             `/scans/${scanId}/points?${query({
-              limit: 20000,
+              // Larger pages for big budgets: 2M points = 20 requests, not 100.
+              limit: budget > 250000 ? 100000 : 20000,
               offset,
               budget,
               bounds: cropKey,
@@ -1508,6 +1509,9 @@ export default function PointCloudView({
               <option value={50000}>50k</option>
               <option value={100000}>100k</option>
               <option value={250000}>250k</option>
+              <option value={500000}>500k</option>
+              <option value={1000000}>1M</option>
+              <option value={2000000}>2M</option>
             </select>
           </label>
           <label>

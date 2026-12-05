@@ -76,6 +76,16 @@ def test_rare_classes_are_filtered_before_sampling_and_paging(classified_client)
     assert client.get(f'/api/scans/{scan["id"]}/file').content == csv_points(xyz, codes)
 
 
+def test_point_budget_accepts_up_to_two_million(classified_client):
+    client, survey = classified_client
+    scan = upload(client, survey, csv_points(np.zeros((3, 3)), [2, 2, 2]))
+    endpoint = f'/api/scans/{scan["id"]}/points'
+    for budget in (1_000_000, 2_000_000):
+        preview = ok(client.get(endpoint, params={"budget": budget}))
+        assert preview["sample_total"] == 3 and preview["next_offset"] is None
+    assert client.get(endpoint, params={"budget": 2_000_001}).status_code == 422
+
+
 def test_empty_unknown_invalid_filters_and_missing_attribute(classified_client):
     client, survey = classified_client
     scan = upload(client, survey, b"x,y,z,classification\n0,0,0,2\n1,1,1,5\n2,2,2,\n")

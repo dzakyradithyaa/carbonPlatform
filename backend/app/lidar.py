@@ -517,7 +517,7 @@ def preview_points(
     scan_id: str,
     limit: int = Query(20_000, ge=1, le=100_000),
     offset: int = Query(0, ge=0),
-    budget: int = Query(100_000, ge=100, le=500_000),
+    budget: int = Query(100_000, ge=100, le=2_000_000),
     bounds: str | None = None,
     registration_version: int | None = None,
     color_by: Literal["rgb", "elevation", "classification", "height_above_ground", "intensity", "segment"] = "rgb",
