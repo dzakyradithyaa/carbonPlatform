@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Clock3,
   Download,
+  FileSpreadsheet,
   FileText,
   Fingerprint,
   FlaskConical,
@@ -23,12 +24,14 @@ import {
   Trees,
   TrendingUp,
   TriangleAlert,
+  Upload,
   X,
 } from "lucide-react";
 import type { Site, Survey, Tree, User } from "../types";
 import { conditionLabels, formatDate, formatNumber } from "../types";
 import { api, post, query } from "../api";
 import { EstimateImportModal, ConditioningModal } from "./ScientificInputs";
+import DataImportModal from "./DataImportModal";
 import { Badge, Empty, ErrorNote, Field, Modal, Spinner } from "./UI";
 
 type Props = {
@@ -157,6 +160,9 @@ export default function CarbonPage({
   const [runs, setRuns] = useState<any[]>([]);
   const [reports, setReports] = useState<any[]>([]);
   const [trees, setTrees] = useState<Tree[]>([]);
+  const [importBatches, setImportBatches] = useState<any[]>([]);
+  const [selectedImportId, setSelectedImportId] = useState("");
+  const [inventoryImportOpen, setInventoryImportOpen] = useState(false);
   const [baselineId, setBaselineId] = useState("");
   const [modelId, setModelId] = useState("");
   const [comparison, setComparison] = useState<any>(null);
@@ -251,6 +257,43 @@ export default function CarbonPage({
       active = false;
     };
   }, [site.id, survey?.id, refresh, canReview]);
+
+  useEffect(() => {
+    let active = true;
+    if (!survey) {
+      setImportBatches([]);
+      setSelectedImportId("");
+      return () => {
+        active = false;
+      };
+    }
+    api<any[]>(`/imports?site_id=${site.id}`)
+      .then((rows) => {
+        if (!active) return;
+        const committed = (Array.isArray(rows) ? rows : [])
+          .filter(
+            (item) =>
+              item.survey_id === survey.id && item.status === "committed"
+          )
+          .sort(
+            (a, b) =>
+              new Date(b.created_at || 0).getTime() -
+              new Date(a.created_at || 0).getTime()
+          );
+        setImportBatches(committed);
+        setSelectedImportId((current) =>
+          committed.some((item) => item.id === current)
+            ? current
+            : committed[0]?.id || ""
+        );
+      })
+      .catch(() => {
+        if (active) setImportBatches([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [site.id, survey?.id, refresh]);
 
   useEffect(() => {
     let active = true;
@@ -624,23 +667,510 @@ export default function CarbonPage({
   const tonnes = (value: number | null | undefined) =>
     value == null ? null : value / 1000;
 
-  const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: "workflow", label: "Ringkasan alur" },
+  // Stepper utama dibuat tetap terlihat agar pengguna selalu tahu posisi
+  // prosesnya, termasuk ketika berpindah ke tab detail.
+  const journeySteps: {
+    id: Tab;
+    number: string;
+    title: string;
+    detail: string;
+    state: "done" | "current" | "waiting";
+    available: boolean;
+  }[] = [
+    {
+      id: "workflow",
+      number: "01",
+      title: "Siapkan data",
+      detail: trees.length
+        ? `${trees.length} catatan inventaris`
+        : "Belum ada inventaris",
+      state: trees.length ? "done" : "current",
+      available: true,
+    },
     {
       id: "measurements",
-      label: "Periksa pengukuran",
-      count: pendingObservations.length,
+      number: "02",
+      title: "Validasi pengukuran",
+      detail: `${approvedObservations.length}/${observations.length} disetujui`,
+      state:
+        approvedObservations.length === observations.length &&
+        observations.length > 0
+          ? "done"
+          : tab === "measurements" || approvedObservations.length === 0
+          ? "current"
+          : "waiting",
+      available: true,
     },
-    { id: "estimates", label: "Hasil karbon", count: estimates.length },
-    ...(canReview
-      ? [{ id: "models" as const, label: "Metode perhitungan" }]
-      : []),
-    { id: "comparison", label: "Perbandingan" },
-    ...(canReview ? [{ id: "runs" as const, label: "Riwayat proses" }] : []),
+    {
+      id: "models",
+      number: "03",
+      title: "Tentukan metode",
+      detail: automaticModels.length
+        ? `${automaticModels.length} metode siap`
+        : "Menunggu metode disetujui",
+      state: automaticModels.length
+        ? "done"
+        : tab === "models" ||
+          (observations.length > 0 &&
+            approvedObservations.length === observations.length)
+        ? "current"
+        : "waiting",
+      available: canReview,
+    },
+    {
+      id: "estimates",
+      number: "04",
+      title: "Hitung & tinjau",
+      detail: approvedEstimateCount
+        ? `${approvedEstimateCount} hasil disetujui`
+        : currentEstimateCount
+        ? `${draftEstimateCount} hasil menunggu tinjauan`
+        : "Belum dihitung",
+      state: approvedEstimateCount
+        ? "done"
+        : tab === "estimates" ||
+          (approvedObservations.length > 0 &&
+            automaticModels.length > 0 &&
+            !currentEstimateCount)
+        ? "current"
+        : "waiting",
+      available: true,
+    },
+    {
+      id: "comparison",
+      number: "05",
+      title: "Bandingkan & laporkan",
+      detail: comparison
+        ? "Perbandingan tersedia"
+        : "Tahap lanjutan / opsional",
+      state: comparison ? "done" : tab === "comparison" ? "current" : "waiting",
+      available: true,
+    },
   ];
 
   return (
     <div className="page-content carbon-page">
+      <style>{`
+        .carbon-page {
+          --carbon-primary:#1e5631;
+          --carbon-primary-hover:#164225;
+          --carbon-primary-soft:#eaf2ec;
+          --carbon-secondary:#49677f;
+          --carbon-secondary-soft:#edf2f6;
+          --carbon-tertiary:#7962a4;
+          --carbon-tertiary-soft:#f2eff7;
+          --carbon-accent:#a87524;
+          --carbon-accent-soft:#fbf4e8;
+          --carbon-ink:#20252b;
+          --carbon-muted:#69737d;
+          --carbon-subtle:#8a939c;
+          --carbon-line:#e3e7ea;
+          --carbon-panel:#fff;
+          --carbon-canvas:#f6f7f8;
+          color:var(--carbon-ink);
+          font-family:"Ubuntu","Segoe UI",system-ui,sans-serif;
+          width:100%; min-width:0;
+        }
+        .carbon-page *, .carbon-page *::before, .carbon-page *::after { box-sizing:border-box; }
+        .carbon-page .carbon-page-intro {
+          display:flex; align-items:center; justify-content:space-between; gap:24px;
+          margin:0 0 20px; padding:22px 24px; background:#fff;
+          border:1px solid var(--carbon-line); border-radius:12px;
+          box-shadow:0 2px 8px rgba(20,32,25,.025);
+        }
+        .carbon-page .carbon-page-intro > div:first-child { min-width:0; }
+        .carbon-page .carbon-page-intro .eyebrow { display:inline-flex; margin-bottom:8px; color:var(--carbon-primary); font-size:10px; font-weight:750; letter-spacing:.1em; }
+        .carbon-page .carbon-page-intro h1 { margin:0; color:var(--carbon-ink); font-size:clamp(23px,2.5vw,30px); font-weight:700; letter-spacing:-.035em; line-height:1.2; }
+        .carbon-page .carbon-page-intro p { margin:8px 0 0; max-width:680px; color:var(--carbon-muted); font-size:13px; line-height:1.65; }
+        .carbon-page .carbon-survey-context { flex:0 1 270px; min-width:190px; padding:12px 14px; border:1px solid var(--carbon-line); border-left:3px solid var(--carbon-primary); border-radius:8px; background:#fafbfa; }
+        .carbon-page .carbon-survey-context > span { display:block; margin-bottom:5px; color:var(--carbon-subtle); font-size:9px; font-weight:750; letter-spacing:.09em; text-transform:uppercase; }
+        .carbon-page .carbon-survey-context strong { display:block; color:var(--carbon-ink); font-size:13px; font-weight:650; line-height:1.4; overflow-wrap:anywhere; }
+        .carbon-page .carbon-survey-context small { display:block; margin-top:4px; color:var(--carbon-muted); font-size:11px; }
+
+        /* Workflow navigation */
+        .carbon-page .carbon-sticky-navigation { position:sticky; top:8px; z-index:25; margin:0 0 18px; padding:15px; background:rgba(255,255,255,.97); border:1px solid var(--carbon-line); border-radius:12px; box-shadow:0 4px 16px rgba(24,32,28,.055); backdrop-filter:blur(10px); }
+        .carbon-page .carbon-journey-heading { display:flex; align-items:center; justify-content:space-between; gap:14px; margin:0 0 12px; }
+        .carbon-page .carbon-journey-heading > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+        .carbon-page .carbon-journey-heading .eyebrow { color:var(--carbon-subtle); font-size:9px; font-weight:750; letter-spacing:.1em; }
+        .carbon-page .carbon-journey-heading strong { color:var(--carbon-ink); font-size:13px; line-height:1.4; font-weight:700; }
+        .carbon-page .carbon-journey-heading > div:last-child { flex-direction:row; align-items:center; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+        .carbon-page .carbon-journey-context { color:var(--carbon-muted); font-size:11px; line-height:1.4; }
+        .carbon-page .carbon-history-link { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:32px; padding:6px 10px; border:1px solid var(--carbon-line); border-radius:7px; background:#fff; color:var(--carbon-secondary); font:inherit; font-size:11px; font-weight:650; cursor:pointer; transition:all .16s ease; }
+        .carbon-page .carbon-history-link:hover { border-color:#c7d2dc; background:var(--carbon-secondary-soft); }
+        .carbon-page .carbon-journey { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+        .carbon-page .carbon-journey-step { position:relative; display:flex; align-items:center; gap:9px; min-width:0; min-height:62px; padding:10px; border:1px solid var(--carbon-line); border-radius:9px; background:#fff; color:inherit; text-align:left; cursor:pointer; transition:border-color .16s,background .16s,box-shadow .16s; }
+        .carbon-page .carbon-journey-step:hover:not(:disabled) { border-color:#b9c9be; background:#fbfcfb; }
+        .carbon-page .carbon-journey-step.is-active { border-color:var(--carbon-primary); background:var(--carbon-primary-soft); box-shadow:inset 0 0 0 1px var(--carbon-primary); }
+        .carbon-page .carbon-journey-step.is-done .carbon-journey-marker { border-color:#c9d9cd; background:#f0f5f1; color:var(--carbon-primary); }
+        .carbon-page .carbon-journey-step.is-current .carbon-journey-marker { border-color:var(--carbon-primary); background:var(--carbon-primary); color:#fff; }
+        .carbon-page .carbon-journey-step.is-waiting .carbon-journey-marker { border-color:#ead9bb; background:var(--carbon-accent-soft); color:var(--carbon-accent); }
+        .carbon-page .carbon-journey-step.is-locked { opacity:.48; cursor:not-allowed; }
+        .carbon-page .carbon-journey-marker { display:grid; place-items:center; flex:0 0 30px; width:30px; height:30px; border:1px solid var(--carbon-line); border-radius:8px; background:#f3f5f6; color:#69737d; font-size:10px; font-weight:750; }
+        .carbon-page .carbon-journey-copy { display:flex; flex-direction:column; gap:4px; min-width:0; }
+        .carbon-page .carbon-journey-copy strong { overflow:hidden; color:var(--carbon-ink); font-size:11px; font-weight:700; line-height:1.3; text-overflow:ellipsis; white-space:nowrap; }
+        .carbon-page .carbon-journey-copy small { overflow:hidden; color:var(--carbon-muted); font-size:10px; line-height:1.3; text-overflow:ellipsis; white-space:nowrap; }
+        .carbon-page .carbon-journey-connector { display:none; }
+        .carbon-page .carbon-next-action { display:flex; align-items:flex-start; gap:11px; margin:0 0 16px; padding:12px 15px; border:1px solid #dce4eb; border-radius:9px; background:#f3f6f9; }
+        .carbon-page .carbon-next-action-icon { display:grid; place-items:center; flex:0 0 30px; width:30px; height:30px; border-radius:8px; background:#e3ebf2; color:var(--carbon-secondary); }
+        .carbon-page .carbon-next-action strong { display:block; margin:1px 0 4px; color:#314c63; font-size:12px; line-height:1.4; font-weight:700; }
+        .carbon-page .carbon-next-action p { margin:0; max-width:900px; color:#5c6e7d; font-size:11.5px; line-height:1.6; }
+        .carbon-page .carbon-selection-note { display:flex; align-items:center; gap:8px; margin:0 0 14px; padding:10px 12px; border:1px solid var(--carbon-line); border-radius:8px; background:#fff; color:var(--carbon-muted); font-size:11px; line-height:1.5; }
+
+        /* Consistent surfaces, section headings and data cards */
+        .carbon-page .surface { min-width:0; padding:20px; border:1px solid var(--carbon-line); border-radius:11px; background:var(--carbon-panel); box-shadow:0 2px 8px rgba(25,35,29,.025); }
+        .carbon-page .carbon-inventory-panel { padding:22px; scroll-margin-top:155px; }
+        .carbon-page .carbon-data-surface, .carbon-page .carbon-flow-surface { scroll-margin-top:155px; }
+        .carbon-page .section-heading, .carbon-page .carbon-section-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; margin:0 0 18px; padding:0 0 15px; border-bottom:1px solid var(--carbon-line); }
+        .carbon-page .section-heading > div, .carbon-page .carbon-section-heading > div { min-width:0; }
+        .carbon-page .section-heading .eyebrow { color:var(--carbon-primary); font-size:9px; font-weight:750; letter-spacing:.1em; }
+        .carbon-page .section-heading h2, .carbon-page .carbon-section-heading h2 { margin:5px 0 5px; color:var(--carbon-ink); font-size:18px; line-height:1.3; font-weight:700; letter-spacing:-.02em; }
+        .carbon-page .section-heading p, .carbon-page .carbon-section-heading p { margin:0; color:var(--carbon-muted); font-size:12px; line-height:1.6; }
+        .carbon-page .eyebrow { color:var(--carbon-subtle); font-size:9px; font-weight:750; letter-spacing:.09em; }
+        .carbon-page .muted, .carbon-page .footnote { color:var(--carbon-muted); font-size:11px; line-height:1.6; }
+        .carbon-page .stats-grid, .carbon-page .carbon-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0 0 16px; }
+        .carbon-page .stat-card { position:relative; min-width:0; padding:14px 15px; border:1px solid var(--carbon-line); border-radius:9px; background:#fff; }
+        .carbon-page .stat-card::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; border-radius:9px 0 0 9px; background:var(--carbon-primary); }
+        .carbon-page .stat-card.accent::before { background:var(--carbon-tertiary); }
+        .carbon-page .stat-title { color:var(--carbon-muted); font-size:10px; line-height:1.45; }
+        .carbon-page .stat-card strong, .carbon-page .stat-card b { display:block; margin-top:7px; color:var(--carbon-ink); font-size:clamp(19px,2vw,25px); line-height:1.1; font-weight:750; font-variant-numeric:tabular-nums; }
+        .carbon-page .carbon-review-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:0 0 16px; }
+        .carbon-page .carbon-review-summary > div { display:flex; flex-direction:column; justify-content:center; gap:6px; min-width:0; min-height:78px; padding:12px 14px; border:1px solid var(--carbon-line); border-radius:9px; background:#fafbfb; }
+        .carbon-page .carbon-review-summary > div:nth-child(2) { background:var(--carbon-secondary-soft); border-color:#dfe7ed; }
+        .carbon-page .carbon-review-summary > div:nth-child(3) { background:var(--carbon-tertiary-soft); border-color:#e7e0ef; }
+        .carbon-page .carbon-review-summary span { color:var(--carbon-muted); font-size:10px; line-height:1.4; }
+        .carbon-page .carbon-review-summary strong { color:var(--carbon-ink); font-size:21px; line-height:1; font-variant-numeric:tabular-nums; }
+        .carbon-page .carbon-help-note, .carbon-page .carbon-permission-note { display:flex; gap:9px; align-items:flex-start; margin:12px 0; padding:11px 13px; border:1px solid #dce4eb; border-radius:8px; background:#f4f7f9; color:#526777; font-size:11px; line-height:1.6; }
+        .carbon-page .carbon-help-note svg, .carbon-page .carbon-permission-note svg { flex:none; margin-top:1px; }
+
+        /* Inventory preparation */
+        .carbon-page .carbon-inventory-heading { display:flex; align-items:flex-start; gap:13px; padding:0 0 17px; border-bottom:1px solid var(--carbon-line); }
+        .carbon-page .carbon-inventory-icon { display:grid; place-items:center; flex:0 0 42px; width:42px; height:42px; border:1px solid #d4e1d7; border-radius:9px; background:var(--carbon-primary-soft); color:var(--carbon-primary); }
+        .carbon-page .carbon-inventory-heading .eyebrow { color:var(--carbon-primary); }
+        .carbon-page .carbon-inventory-heading h2 { margin:4px 0 5px; color:var(--carbon-ink); font-size:19px; line-height:1.3; font-weight:700; letter-spacing:-.025em; }
+        .carbon-page .carbon-inventory-heading p { margin:0; max-width:650px; color:var(--carbon-muted); font-size:12px; line-height:1.6; }
+        .carbon-page .carbon-inventory-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:16px 0; }
+        .carbon-page .carbon-inventory-summary > div { position:relative; display:flex; flex-direction:column; justify-content:center; gap:7px; min-width:0; min-height:78px; padding:12px 14px; overflow:hidden; border:1px solid var(--carbon-line); border-radius:9px; background:#fafbfb; }
+        .carbon-page .carbon-inventory-summary > div::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--carbon-primary); }
+        .carbon-page .carbon-inventory-summary > div:nth-child(2)::before { background:var(--carbon-secondary); }
+        .carbon-page .carbon-inventory-summary > div:nth-child(3)::before { background:var(--carbon-tertiary); }
+        .carbon-page .carbon-inventory-summary span { color:var(--carbon-muted); font-size:10px; line-height:1.4; }
+        .carbon-page .carbon-inventory-summary strong { color:var(--carbon-ink); font-size:23px; line-height:1; font-weight:750; font-variant-numeric:tabular-nums; }
+        .carbon-page .carbon-import-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; align-items:stretch; }
+        .carbon-page .carbon-import-list-heading { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 3px; }
+        .carbon-page .carbon-import-list-heading > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+        .carbon-page .carbon-import-list-heading strong { color:var(--carbon-ink); font-size:13px; line-height:1.35; }
+        .carbon-page .carbon-import-list-heading span { color:var(--carbon-muted); font-size:11px; line-height:1.5; }
+        .carbon-page .carbon-import-option { display:flex; align-items:center; gap:10px; width:100%; min-width:0; min-height:68px; padding:10px 11px; border:1px solid var(--carbon-line); border-radius:9px; background:#fff; color:inherit; text-align:left; cursor:pointer; transition:border-color .16s,background .16s,box-shadow .16s; }
+        .carbon-page .carbon-import-option:hover { border-color:#bdcfc2; background:#fbfcfb; }
+        .carbon-page .carbon-import-option.is-selected { border-color:var(--carbon-primary); background:var(--carbon-primary-soft); box-shadow:inset 0 0 0 1px var(--carbon-primary); }
+        .carbon-page .carbon-import-file-icon { display:grid; place-items:center; flex:0 0 36px; width:36px; height:36px; border-radius:8px; background:var(--carbon-secondary-soft); color:var(--carbon-secondary); }
+        .carbon-page .carbon-import-file-copy { display:flex; flex:1; flex-direction:column; gap:4px; min-width:0; }
+        .carbon-page .carbon-import-file-copy strong { overflow:hidden; color:var(--carbon-ink); font-size:11px; line-height:1.35; font-weight:700; text-overflow:ellipsis; white-space:nowrap; }
+        .carbon-page .carbon-import-file-copy small { color:var(--carbon-muted); font-size:10px; line-height:1.4; }
+        .carbon-page .carbon-import-status { color:var(--carbon-primary); font-size:9px; font-weight:750; white-space:nowrap; }
+        .carbon-page .carbon-import-select-mark { display:grid; place-items:center; flex:0 0 18px; color:var(--carbon-primary); }
+        .carbon-page .carbon-inventory-empty { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:16px; border:1px dashed #cbd4ce; border-radius:9px; background:#fafbfa; }
+        .carbon-page .carbon-inventory-empty > svg { flex:none; color:var(--carbon-secondary); }
+        .carbon-page .carbon-inventory-empty > div { flex:1 1 220px; min-width:0; }
+        .carbon-page .carbon-inventory-empty strong { display:block; color:var(--carbon-ink); font-size:12px; line-height:1.45; }
+        .carbon-page .carbon-inventory-empty p { margin:4px 0 0; color:var(--carbon-muted); font-size:11px; line-height:1.6; }
+        .carbon-page .carbon-inventory-confirmation { display:flex; align-items:flex-start; gap:8px; grid-column:1/-1; margin-top:2px; padding:10px 12px; border:1px solid #d5e3d8; border-radius:8px; background:#f2f7f3; color:#526a58; font-size:10.5px; line-height:1.6; }
+        .carbon-page .carbon-inventory-confirmation svg { flex:none; color:var(--carbon-primary); }
+        .carbon-page .carbon-inventory-footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:16px; padding-top:15px; border-top:1px solid var(--carbon-line); }
+        .carbon-page .carbon-inventory-footer > span { display:flex; align-items:center; gap:7px; color:var(--carbon-primary); font-size:11px; font-weight:650; }
+
+        /* Model, reports, comparison and run history */
+        .carbon-page .report-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+        .carbon-page .carbon-template-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; align-items:stretch; }
+        .carbon-page .carbon-template-card { min-width:0; }
+        .carbon-page .report-card, .carbon-page .carbon-template-card, .carbon-page .carbon-model-row, .carbon-page .run-item { min-width:0; border:1px solid var(--carbon-line); border-radius:9px; background:#fff; }
+        .carbon-page .report-card { padding:16px; }
+        .carbon-page .card-top { display:flex; align-items:center; gap:10px; min-width:0; }
+        .carbon-page .soft-icon, .carbon-page .carbon-model-icon { display:grid; place-items:center; flex:none; width:38px; height:38px; border-radius:9px; background:var(--carbon-primary-soft); color:var(--carbon-primary); }
+        .carbon-page .carbon-template-card { padding:15px; text-align:left; cursor:pointer; transition:border-color .16s,background .16s; }
+        .carbon-page .carbon-template-card:hover, .carbon-page .carbon-template-card.is-selected { border-color:var(--carbon-primary); background:#fbfdfb; }
+        .carbon-page .carbon-template-equation { margin:12px 0; padding:10px; border-radius:7px; background:var(--carbon-canvas); color:#34434d; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+        .carbon-page .carbon-model-list, .carbon-page .carbon-run-list, .carbon-page .carbon-plot-review-list { display:flex; flex-direction:column; gap:9px; min-width:0; }
+        .carbon-page .carbon-model-row { display:flex; align-items:flex-start; gap:12px; padding:14px; }
+        .carbon-page .carbon-model-main { flex:1; min-width:0; }
+        .carbon-page .carbon-model-title { display:flex; align-items:center; flex-wrap:wrap; gap:7px; color:var(--carbon-ink); font-size:13px; font-weight:700; }
+        .carbon-page .carbon-model-reference { margin:7px 0 0; color:var(--carbon-muted); font-size:11px; line-height:1.6; overflow-wrap:anywhere; }
+        .carbon-page .carbon-model-actions { display:flex; flex-wrap:wrap; gap:7px; }
+        .carbon-page .carbon-plot-review-group { min-width:0; border:1px solid var(--carbon-line); border-radius:9px; overflow:hidden; background:#fff; }
+        .carbon-page .carbon-plot-review-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 14px; background:#f8f9f9; border-bottom:1px solid var(--carbon-line); }
+        .carbon-page .carbon-plot-review-heading strong { font-size:12px; }
+        .carbon-page .carbon-run-list .run-item { padding:0; overflow:hidden; }
+        .carbon-page .run-item summary { display:flex; align-items:center; gap:12px; padding:13px 15px; cursor:pointer; list-style:none; }
+        .carbon-page .run-item summary::-webkit-details-marker { display:none; }
+        .carbon-page .run-item summary > span:first-child { display:flex; align-items:center; gap:8px; flex:1; min-width:0; font-size:12px; font-weight:650; }
+        .carbon-page .run-item summary small { color:var(--carbon-muted); font-size:10px; white-space:nowrap; }
+        .carbon-page .run-item > p { margin:0; padding:0 15px 12px; color:var(--carbon-muted); font-size:11px; }
+        .carbon-page .carbon-last-run-stats { display:flex; flex-wrap:wrap; gap:9px; padding:0 15px 13px; }
+        .carbon-page .carbon-last-run-stats span { padding:7px 9px; border-radius:7px; background:var(--carbon-canvas); color:var(--carbon-muted); font-size:10px; }
+        .carbon-page .carbon-diagnostics { padding:0 15px 14px; }
+        .carbon-page .carbon-diagnostic-row { display:grid; grid-template-columns:minmax(100px,.35fr) 1fr; gap:10px; padding:8px 0; border-top:1px solid var(--carbon-line); font-size:10px; line-height:1.5; }
+        .carbon-page .carbon-diagnostic-row span { color:var(--carbon-muted); }
+        .carbon-page .carbon-unmeasured-list { display:flex; flex-direction:column; gap:7px; }
+        .carbon-page .carbon-unmeasured-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--carbon-line); border-radius:8px; background:#fff; }
+        .carbon-page .carbon-unmeasured-row strong { font-size:11px; }
+        .carbon-page .carbon-unmeasured-row span { color:var(--carbon-muted); font-size:10px; line-height:1.5; }
+
+        /* Tables and form controls */
+        .carbon-page .table-scroll { width:100%; max-width:100%; overflow-x:auto; border:1px solid var(--carbon-line); border-radius:8px; }
+        .carbon-page .carbon-review-table { width:100%; min-width:760px; border-collapse:separate; border-spacing:0; background:#fff; font-size:11px; }
+        .carbon-page .carbon-review-table th { padding:10px 11px; background:#f5f7f6; color:#59636c; border-bottom:1px solid var(--carbon-line); font-size:9px; font-weight:750; letter-spacing:.045em; text-align:left; white-space:nowrap; }
+        .carbon-page .carbon-review-table td { padding:10px 11px; border-bottom:1px solid #edf0f1; color:var(--carbon-ink); vertical-align:middle; }
+        .carbon-page .carbon-review-table tr:last-child td { border-bottom:0; }
+        .carbon-page .carbon-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
+        .carbon-page .carbon-row-hint { display:block; margin-top:4px; color:var(--carbon-muted); font-size:9px; line-height:1.4; }
+        .carbon-page .carbon-approved-label { display:inline-flex; align-items:center; gap:5px; padding:4px 7px; border-radius:5px; background:var(--carbon-primary-soft); color:var(--carbon-primary); font-size:9px; font-weight:700; white-space:nowrap; }
+        .carbon-page .button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:36px; padding:8px 12px; border-radius:7px; font-family:inherit; font-size:11px; font-weight:650; line-height:1.2; transition:background .16s,border-color .16s,color .16s; }
+        .carbon-page .button.primary { border:1px solid var(--carbon-primary); background:var(--carbon-primary); color:#fff; }
+        .carbon-page .button.primary:hover:not(:disabled) { border-color:var(--carbon-primary-hover); background:var(--carbon-primary-hover); }
+        .carbon-page .button.secondary { border:1px solid #d8dee2; background:#fff; color:#46535d; }
+        .carbon-page .button.secondary:hover:not(:disabled) { border-color:#c3ccd2; background:#f6f8f8; }
+        .carbon-page .button:disabled { opacity:.5; cursor:not-allowed; }
+        .carbon-page .button.small { min-height:30px; padding:6px 9px; font-size:10px; }
+        .carbon-page .button-group { display:flex; flex-wrap:wrap; gap:7px; }
+        .carbon-page .form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:13px; }
+        .carbon-page input:not([type=checkbox]), .carbon-page select, .carbon-page textarea { width:100%; max-width:100%; min-width:0; border:1px solid #d8dee2; border-radius:7px; background:#fff; color:var(--carbon-ink); font:inherit; font-size:12px; }
+        .carbon-page input:not([type=checkbox]), .carbon-page select { min-height:38px; padding:8px 10px; }
+        .carbon-page textarea { padding:10px; line-height:1.55; }
+        .carbon-page input:focus, .carbon-page select:focus, .carbon-page textarea:focus { outline:2px solid rgba(30,86,49,.14); border-color:var(--carbon-primary); }
+        .carbon-page .comparison-controls { display:grid; grid-template-columns:minmax(0,1fr) 32px minmax(0,1fr); align-items:end; gap:12px; }
+        .carbon-page .comparison-controls > svg { justify-self:center; align-self:center; margin-bottom:7px; color:var(--carbon-muted); }
+        .carbon-page .carbon-compare-controls > .section-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+        .carbon-page .carbon-compare-controls > .section-heading > div:first-child { min-width:0; }
+        .carbon-page .two-column { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+        .carbon-page .stock-bars { display:flex; flex-direction:column; gap:10px; }
+        .carbon-page .stock-bar-row { display:grid; grid-template-columns:minmax(100px,.35fr) 1fr auto; align-items:center; gap:10px; font-size:11px; }
+        .carbon-page .stock-bar-track { height:8px; overflow:hidden; border-radius:99px; background:#edf0f1; }
+        .carbon-page .stock-bar-track > span { display:block; height:100%; border-radius:inherit; background:var(--carbon-primary); }
+        .carbon-page .detail-list, .carbon-page .list-row { min-width:0; }
+        .carbon-page .carbon-science-note, .carbon-page .carbon-model-source-lock { display:flex; align-items:flex-start; gap:10px; margin:14px 0; padding:12px 14px; border:1px solid #e4dced; border-radius:8px; background:var(--carbon-tertiary-soft); color:#5e5273; font-size:11px; line-height:1.6; }
+        .carbon-page .carbon-science-note svg, .carbon-page .carbon-model-source-lock svg { flex:none; color:var(--carbon-tertiary); }
+        .carbon-page .carbon-science-note p { margin:4px 0 0; }
+        .carbon-page .carbon-action-footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-top:16px; padding-top:15px; border-top:1px solid var(--carbon-line); }
+        .carbon-page .carbon-loading { display:grid; place-items:center; min-height:180px; padding:30px; border:1px solid var(--carbon-line); border-radius:10px; background:#fff; }
+        .carbon-page .carbon-modal-intro { display:flex; align-items:flex-start; gap:10px; margin-bottom:16px; padding:12px; border:1px solid var(--carbon-line); border-radius:8px; background:#f8f9f9; }
+        .carbon-page .carbon-modal-icon { display:grid; place-items:center; flex:none; width:34px; height:34px; border-radius:8px; background:var(--carbon-primary-soft); color:var(--carbon-primary); }
+        .carbon-page .carbon-modal-intro p { margin:0; color:var(--carbon-muted); font-size:11px; line-height:1.6; }
+        .carbon-page .carbon-modal-checks { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+        .carbon-page .carbon-modal-checks span { display:inline-flex; align-items:center; gap:6px; padding:7px 9px; border:1px solid var(--carbon-line); border-radius:6px; color:var(--carbon-muted); font-size:10px; }
+        .carbon-page .modal-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:16px; }
+        .carbon-page .carbon-model-form-section { margin-bottom:18px; padding-bottom:17px; border-bottom:1px solid var(--carbon-line); }
+        .carbon-page .carbon-model-form-section > p { color:var(--carbon-muted); font-size:11px; line-height:1.6; }
+        .carbon-page .carbon-model-form-section .eyebrow { display:block; margin-bottom:9px; color:var(--carbon-primary); }
+
+        @media (max-width:1100px) {
+          .carbon-page .carbon-journey { grid-template-columns:repeat(3,minmax(0,1fr)); }
+          .carbon-page .stats-grid, .carbon-page .carbon-stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        }
+        @media (max-width:760px) {
+          .carbon-page .carbon-page-intro { align-items:stretch; flex-direction:column; gap:14px; padding:18px; }
+          .carbon-page .carbon-survey-context { flex:1 1 auto; width:100%; max-width:none; }
+          .carbon-page .carbon-sticky-navigation { top:4px; padding:12px; }
+          .carbon-page .carbon-journey { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+          .carbon-page .carbon-import-list, .carbon-page .report-grid { grid-template-columns:minmax(0,1fr); }
+          .carbon-page .carbon-template-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+          .carbon-page .carbon-inventory-panel, .carbon-page .surface { padding:16px; }
+          .carbon-page .two-column, .carbon-page .comparison-controls { grid-template-columns:minmax(0,1fr); }
+          .carbon-page .comparison-controls > svg { transform:rotate(90deg); justify-self:center; margin:0; }
+          .carbon-page .carbon-compare-controls > .section-heading { align-items:flex-start; flex-direction:column; }
+          .carbon-page .section-heading, .carbon-page .carbon-section-heading { align-items:flex-start; flex-direction:column; gap:10px; }
+          .carbon-page .section-heading > button { align-self:flex-start; }
+          .carbon-page .carbon-model-row { flex-wrap:wrap; }
+          .carbon-page .carbon-model-actions { width:100%; padding-left:50px; }
+          .carbon-page .carbon-plot-review-heading { align-items:flex-start; }
+        }
+        @media (max-width:520px) {
+          .carbon-page .carbon-page-intro { margin-bottom:13px; padding:15px; border-radius:9px; }
+          .carbon-page .carbon-page-intro h1 { font-size:23px; }
+          .carbon-page .carbon-page-intro p { font-size:11px; }
+          .carbon-page .carbon-journey-heading { align-items:flex-start; flex-direction:column; gap:8px; }
+          .carbon-page .carbon-journey-heading > div:last-child { width:100%; justify-content:space-between; }
+          .carbon-page .carbon-journey-step { min-height:57px; gap:7px; padding:8px; }
+          .carbon-page .carbon-journey-marker { flex-basis:27px; width:27px; height:27px; }
+          .carbon-page .carbon-journey-copy strong { font-size:10px; }
+          .carbon-page .carbon-journey-copy small { font-size:9px; }
+          .carbon-page .carbon-next-action { gap:8px; padding:10px; }
+          .carbon-page .carbon-next-action p { font-size:10.5px; }
+          .carbon-page .carbon-inventory-heading { gap:10px; }
+          .carbon-page .carbon-inventory-icon { flex-basis:36px; width:36px; height:36px; }
+          .carbon-page .carbon-inventory-heading h2 { font-size:17px; }
+          .carbon-page .carbon-inventory-summary { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; padding:12px 0; }
+          .carbon-page .carbon-inventory-summary > div { min-height:68px; padding:9px 7px 9px 10px; gap:5px; }
+          .carbon-page .carbon-inventory-summary span { font-size:9px; }
+          .carbon-page .carbon-inventory-summary strong { font-size:19px; }
+          .carbon-page .carbon-import-list-heading { align-items:flex-start; flex-direction:column; }
+          .carbon-page .carbon-import-list-heading .button { width:100%; }
+          .carbon-page .carbon-import-option { gap:8px; padding:9px; }
+          .carbon-page .carbon-import-status { display:none; }
+          .carbon-page .carbon-inventory-empty { align-items:flex-start; padding:12px; }
+          .carbon-page .carbon-inventory-empty .button { width:100%; }
+          .carbon-page .carbon-inventory-footer { align-items:stretch; flex-direction:column; }
+          .carbon-page .carbon-inventory-footer .button { width:100%; }
+          .carbon-page .carbon-review-summary { grid-template-columns:1fr; }
+          .carbon-page .stats-grid, .carbon-page .carbon-stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+          .carbon-page .stat-card { padding:11px; }
+          .carbon-page .stat-title { font-size:9px; }
+          .carbon-page .stat-card strong, .carbon-page .stat-card b { font-size:19px; }
+          .carbon-page .form-grid { grid-template-columns:1fr; }
+          .carbon-page .carbon-diagnostic-row { grid-template-columns:1fr; gap:3px; }
+          .carbon-page .run-item summary { align-items:flex-start; flex-wrap:wrap; gap:7px; }
+          .carbon-page .run-item summary > span:first-child { flex-basis:100%; }
+          .carbon-page .modal-actions { flex-direction:column-reverse; }
+          .carbon-page .modal-actions .button { width:100%; }
+        }
+
+        /* Visual refinement: editorial, compact and intentionally asymmetric */
+        .carbon-page .carbon-survey-context { border-left:1px solid var(--carbon-line); }
+        .carbon-page .stat-card::before,
+        .carbon-page .carbon-inventory-summary > div::before { display:none; content:none; }
+        .carbon-page .carbon-journey-step.is-active {
+          border-color:#263d30; background:#263d30; box-shadow:0 5px 14px rgba(27,48,36,.13); color:#fff;
+        }
+        .carbon-page .carbon-journey-step.is-active .carbon-journey-copy strong,
+        .carbon-page .carbon-journey-step.is-active .carbon-journey-copy small { color:#fff; }
+        .carbon-page .carbon-journey-step.is-active .carbon-journey-marker { border-color:rgba(255,255,255,.35); background:#fff; color:#263d30; }
+        .carbon-page .carbon-import-option.is-selected {
+          border-color:#52675a; background:#f5f6f4; box-shadow:none;
+        }
+        .carbon-page .carbon-import-option.is-selected .carbon-import-file-icon { background:#e6eae6; color:#334b3a; }
+        .carbon-page .carbon-template-card.is-selected { border-color:#52675a; background:#f4f5f3; box-shadow:none; }
+        .carbon-page .carbon-template-card.is-selected strong { color:#263d30; }
+        .carbon-page .carbon-page-intro { padding:18px 22px; border-radius:15px 5px 15px 5px; }
+        .carbon-page .carbon-page-intro h1 { font-size:clamp(27px,3vw,36px); letter-spacing:-.045em; }
+        .carbon-page .carbon-page-intro p { font-size:14px; }
+        .carbon-page .carbon-sticky-navigation { padding:12px; border-radius:6px 14px 6px 14px; }
+        .carbon-page .carbon-journey { gap:6px; }
+        .carbon-page .carbon-journey-step { min-height:54px; padding:8px 10px; border-radius:7px 12px 7px 12px; }
+        .carbon-page .carbon-journey-copy strong { font-size:12px; }
+        .carbon-page .carbon-journey-copy small { font-size:11px; }
+        .carbon-page .carbon-next-action { margin-bottom:12px; padding:10px 13px; border-radius:5px 12px 5px 12px; }
+        .carbon-page .surface { padding:17px; border-radius:7px 15px 7px 15px; box-shadow:0 3px 12px rgba(25,35,29,.035); }
+        .carbon-page .carbon-inventory-panel { padding:18px; }
+        .carbon-page .section-heading, .carbon-page .carbon-section-heading { margin-bottom:14px; padding-bottom:11px; }
+        .carbon-page .section-heading h2, .carbon-page .carbon-section-heading h2 { font-size:21px; }
+        .carbon-page .section-heading p, .carbon-page .carbon-section-heading p { font-size:13px; }
+        .carbon-page .eyebrow, .carbon-page .section-heading .eyebrow { font-size:10px; }
+        .carbon-page .stats-grid, .carbon-page .carbon-stats { gap:8px; margin-bottom:12px; }
+        .carbon-page .stat-card { padding:12px 14px; border-radius:5px 13px 5px 13px; }
+        .carbon-page .stat-card:nth-child(2n) { border-radius:13px 5px 13px 5px; }
+        .carbon-page .stat-title { font-size:12px; }
+        .carbon-page .stat-card strong, .carbon-page .stat-card b { margin-top:5px; font-size:clamp(22px,2.2vw,28px); }
+        .carbon-page .carbon-review-summary { gap:8px; margin-bottom:12px; }
+        .carbon-page .carbon-review-summary > div { min-height:68px; padding:10px 13px; border-radius:5px 13px 5px 13px; }
+        .carbon-page .carbon-review-summary > div:nth-child(2) { background:#f3f5f6; border-color:var(--carbon-line); }
+        .carbon-page .carbon-review-summary > div:nth-child(3) { background:#f6f4f8; border-color:var(--carbon-line); }
+        .carbon-page .carbon-review-summary span { font-size:11px; }
+        .carbon-page .carbon-review-summary strong { font-size:24px; }
+        .carbon-page .carbon-inventory-heading { gap:11px; padding-bottom:12px; }
+        .carbon-page .carbon-inventory-heading h2 { font-size:21px; }
+        .carbon-page .carbon-inventory-heading p { font-size:13px; }
+        .carbon-page .carbon-inventory-summary { gap:8px; padding:12px 0; }
+        .carbon-page .carbon-inventory-summary > div { min-height:68px; padding:10px 13px; border-radius:5px 13px 5px 13px; }
+        .carbon-page .carbon-inventory-summary > div:nth-child(2) { border-radius:13px 5px 13px 5px; background:#f1f4f5; }
+        .carbon-page .carbon-inventory-summary > div:nth-child(3) { background:#f5f2f8; }
+        .carbon-page .carbon-inventory-summary span { font-size:11px; }
+        .carbon-page .carbon-inventory-summary strong { font-size:25px; }
+        .carbon-page .carbon-import-list { gap:7px; }
+        .carbon-page .carbon-import-list-heading strong { font-size:15px; }
+        .carbon-page .carbon-import-list-heading span { font-size:12px; }
+        .carbon-page .carbon-import-option { min-height:60px; padding:8px 10px; border-radius:6px 12px 6px 12px; }
+        .carbon-page .carbon-import-file-copy strong { font-size:12px; }
+        .carbon-page .carbon-import-file-copy small { font-size:11px; }
+        .carbon-page .report-grid, .carbon-page .carbon-template-grid { gap:9px; }
+        .carbon-page .report-card, .carbon-page .carbon-template-card { border-radius:6px 14px 6px 14px; }
+        .carbon-page .report-card:nth-child(3n+2), .carbon-page .carbon-template-card:nth-child(3n+2) { border-radius:14px 6px 14px 6px; }
+        .carbon-page .carbon-template-card { padding:13px; }
+        .carbon-page .carbon-template-card h3 { font-size:15px; line-height:1.3; }
+        .carbon-page .carbon-template-card p { font-size:12px; line-height:1.5; }
+        .carbon-page .carbon-template-card small { font-size:10px; line-height:1.45; }
+        .carbon-page .carbon-template-equation { font-size:11px; padding:8px; }
+        .carbon-page .carbon-model-row { padding:11px 13px; border-radius:6px 13px 6px 13px; }
+        .carbon-page .carbon-model-title { font-size:14px; }
+        .carbon-page .carbon-model-reference { font-size:12px; }
+        .carbon-page .carbon-plot-review-group { border-radius:6px 13px 6px 13px; }
+        .carbon-page .carbon-plot-review-heading { padding:10px 13px; }
+        .carbon-page .muted, .carbon-page .footnote { font-size:12px; }
+        .carbon-page .button { min-height:35px; padding:7px 11px; font-size:12px; }
+        .carbon-page .button.small { min-height:29px; font-size:11px; }
+        .carbon-page input:not([type=checkbox]), .carbon-page select, .carbon-page textarea { font-size:13px; }
+        .carbon-page .carbon-science-note, .carbon-page .carbon-model-source-lock { padding:10px 12px; font-size:12px; }
+        .carbon-page .carbon-modal-intro p, .carbon-page .carbon-model-form-section > p { font-size:12px; }
+        @media (min-width:1101px) {
+          .carbon-page .carbon-inventory-summary { grid-template-columns:1.15fr .9fr 1fr; }
+          .carbon-page .report-grid { grid-template-columns:1.12fr .88fr; }
+          .carbon-page .report-card:first-child { grid-row:span 2; }
+        }
+        @media (max-width:760px) {
+          .carbon-page .section-heading h2, .carbon-page .carbon-section-heading h2 { font-size:19px; }
+          .carbon-page .carbon-journey-copy strong { font-size:11px; }
+          .carbon-page .carbon-journey-copy small { font-size:10px; }
+          .carbon-page .carbon-inventory-panel, .carbon-page .surface { padding:14px; }
+        }
+        @media (max-width:520px) {
+          .carbon-page .carbon-page-intro h1 { font-size:25px; }
+          .carbon-page .carbon-page-intro p { font-size:12px; }
+          .carbon-page .carbon-journey-step.is-active { box-shadow:0 3px 9px rgba(27,48,36,.12); }
+          .carbon-page .stat-title, .carbon-page .carbon-inventory-summary span { font-size:10px; }
+          .carbon-page .carbon-inventory-summary strong { font-size:21px; }
+          .carbon-page .carbon-review-summary span { font-size:11px; }
+        }
+
+        /* Hover workflow dibuat stabil: tidak mengubah warna atau kontras teks. */
+        .carbon-page .carbon-journey-step:hover:not(:disabled) {
+          border-color:var(--carbon-line);
+          background:#fff;
+          color:var(--carbon-ink);
+          box-shadow:none;
+        }
+        .carbon-page .carbon-journey-step.is-active:hover:not(:disabled) {
+          border-color:#263d30;
+          background:#263d30;
+          color:#fff;
+          box-shadow:0 5px 14px rgba(27,48,36,.13);
+        }
+        .carbon-page .carbon-journey-step.is-active:hover .carbon-journey-copy strong,
+        .carbon-page .carbon-journey-step.is-active:hover .carbon-journey-copy small { color:#fff; }
+        .carbon-page .carbon-journey-step.is-active:hover .carbon-journey-marker {
+          border-color:rgba(255,255,255,.35); background:#fff; color:#263d30;
+        }
+
+        /* Editorial nature visual: foto menjadi aksen, bukan mengganggu konten. */
+        .carbon-page .carbon-page-intro {
+          position:relative;
+          isolation:isolate;
+          overflow:hidden;
+          background:#fff;
+        }
+        .carbon-page .carbon-page-intro::after {
+          content:"";
+          position:absolute;
+          z-index:-1;
+          top:0; right:0; bottom:0;
+          width:min(42%,520px);
+          background-image:
+            linear-gradient(90deg,#fff 0%,rgba(255,255,255,.82) 20%,rgba(255,255,255,.12) 100%),
+            linear-gradient(0deg,rgba(255,255,255,.12),rgba(255,255,255,.12)),
+            url("https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1100&q=85");
+          background-size:cover;
+          background-position:center 48%;
+          opacity:.72;
+          pointer-events:none;
+        }
+        .carbon-page .carbon-page-intro > * { position:relative; z-index:1; }
+        @media (max-width:760px) {
+          .carbon-page .carbon-page-intro::after {
+            width:48%; opacity:.34;
+            background-image:linear-gradient(90deg,#fff 0%,rgba(255,255,255,.55) 48%,rgba(255,255,255,.16) 100%),url("https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=800&q=80");
+          }
+        }
+        @media (max-width:520px) {
+          .carbon-page .carbon-page-intro::after { width:55%; opacity:.22; }
+        }
+      `}</style>
       <header className="page-intro carbon-page-intro">
         <div>
           <span className="eyebrow">PENGOLAHAN DATA KARBON</span>
@@ -648,7 +1178,7 @@ export default function CarbonPage({
           <p>
             {reportsOnly
               ? "Laporan menyimpan hasil, metode, dan sumber data sebagai snapshot yang dapat ditelusuri."
-              : "Ikuti tahapan yang tersedia. Data karbon baru muncul setelah perhitungan dijalankan."}
+              : "Ikuti tahapan yang tersedia. Kelola inventaris, validasi pengukuran, lalu jalankan perhitungan karbon."}
           </p>
         </div>
         <div className="carbon-survey-context">
@@ -715,21 +1245,72 @@ export default function CarbonPage({
         </>
       ) : (
         <>
-          <nav
-            className="content-tabs carbon-tabs"
-            aria-label="Bagian analisis karbon"
-          >
-            {tabs.map((item) => (
-              <button
-                key={item.id}
-                className={tab === item.id ? "active" : ""}
-                onClick={() => setTab(item.id)}
+          <div className="carbon-sticky-navigation">
+            <div className="carbon-journey-heading">
+              <div>
+                <span className="eyebrow">ALUR PENGERJAAN</span>
+                <strong>Tahapan pengolahan data karbon</strong>
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  justifyContent: "flex-end",
+                }}
               >
-                {item.label}
-                {item.count != null && <span>{item.count}</span>}
-              </button>
-            ))}
-          </nav>
+                <span className="carbon-journey-context">
+                  Survei: {survey?.name || "Belum dipilih"}
+                </span>
+                {canReview && (
+                  <button
+                    type="button"
+                    className="carbon-history-link"
+                    onClick={() => setTab("runs")}
+                  >
+                    <History size={13} /> Riwayat proses
+                  </button>
+                )}
+              </div>
+            </div>
+            <nav
+              className="carbon-journey"
+              aria-label="Tahapan analisis karbon"
+            >
+              {journeySteps.map((step, index) => (
+                <button
+                  key={`${step.number}-${step.title}`}
+                  type="button"
+                  className={`carbon-journey-step is-${step.state} ${
+                    tab === step.id ? "is-active" : ""
+                  } ${!step.available ? "is-locked" : ""}`}
+                  onClick={() => step.available && setTab(step.id)}
+                  disabled={!step.available}
+                  aria-current={tab === step.id ? "step" : undefined}
+                  title={
+                    !step.available
+                      ? "Tahap ini dikelola oleh peneliti atau administrator"
+                      : `Buka tahap ${step.number}: ${step.title}`
+                  }
+                >
+                  <span className="carbon-journey-marker">
+                    {step.state === "done" ? <Check size={14} /> : step.number}
+                  </span>
+                  <span className="carbon-journey-copy">
+                    <strong>{step.title}</strong>
+                    <small>{step.detail}</small>
+                  </span>
+                  {index < journeySteps.length - 1 && (
+                    <span
+                      className="carbon-journey-connector"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              ))}
+            </nav>
+          </div>
 
           <ErrorNote message={error} />
           {selectedTreeIds && (
@@ -749,411 +1330,146 @@ export default function CarbonPage({
               <Spinner label="Memuat data survei dan hasil analisis…" />
             </div>
           ) : tab === "workflow" ? (
-            <>
-              <section className="surface carbon-flow-surface">
-                <div className="carbon-flow-heading">
-                  <div>
-                    <span className="eyebrow">PANDUAN LANGKAH</span>
-                    <h2>Bagaimana data menjadi hasil karbon?</h2>
-                    <p>
-                      CSV hanya menyimpan inventaris dan pengukuran. Perhitungan
-                      dilakukan setelah data diperiksa dan model dipilih.
-                    </p>
-                  </div>
-                  <div
-                    className={`carbon-overall-state ${
-                      approvedEstimateCount
-                        ? "is-ready"
-                        : currentEstimateCount
-                        ? "is-pending"
-                        : ""
-                    }`}
-                  >
-                    <span>
-                      {approvedEstimateCount
-                        ? "Hasil disetujui"
-                        : currentEstimateCount
-                        ? "Hasil menunggu tinjauan"
-                        : "Belum dihitung"}
-                    </span>
-                    <strong>
-                      {approvedEstimateCount
-                        ? `${approvedEstimateCount} pohon`
-                        : currentEstimateCount
-                        ? `${draftEstimateCount} hasil draf`
-                        : "—"}
-                    </strong>
-                  </div>
+            <section className="surface carbon-inventory-panel">
+              <div className="carbon-inventory-heading">
+                <div className="carbon-inventory-icon">
+                  <Trees size={20} />
                 </div>
-
-                <div className="carbon-step-grid">
-                  <article className="carbon-step is-complete">
-                    <div className="carbon-step-top">
-                      <span className="carbon-step-number">01</span>
-                      <Badge value="approved" label="Tersimpan" />
-                    </div>
-                    <div className="carbon-step-icon">
-                      <Trees size={20} />
-                    </div>
-                    <h3>Inventaris diunggah</h3>
-                    <strong className="carbon-step-value">
-                      {trees.length} <small>catatan batang</small>
-                    </strong>
-                    <p>
-                      CSV berisi identitas pohon dan batang, kode plot,
-                      keliling, serta data lapangan.
-                    </p>
-                    <span className="carbon-step-foot">
-                      Data dasar tersedia di halaman Data
-                    </span>
-                  </article>
-
-                  <article
-                    className={`carbon-step ${
-                      approvedObservations.length ? "is-complete" : "is-current"
-                    }`}
-                  >
-                    <div className="carbon-step-top">
-                      <span className="carbon-step-number">02</span>
-                      <Badge
-                        value={
-                          approvedObservations.length ? "approved" : "draft"
-                        }
-                        label={
-                          approvedObservations.length
-                            ? `${approvedObservations.length} disetujui`
-                            : `${pendingObservations.length} perlu ditinjau`
-                        }
-                      />
-                    </div>
-                    <div className="carbon-step-icon">
-                      <ClipboardCheck size={20} />
-                    </div>
-                    <h3>Periksa pengukuran</h3>
-                    <strong className="carbon-step-value">
-                      {approvedObservations.length}
-                      <small> / {observations.length} pengukuran</small>
-                    </strong>
-                    <p>
-                      Pastikan keliling/DBH, identitas plot, kondisi, dan
-                      catatan pengukuran sudah benar.
-                    </p>
-                    <button
-                      className="carbon-step-link"
-                      onClick={() => setTab("measurements")}
-                    >
-                      Periksa data <ChevronRight size={15} />
-                    </button>
-                  </article>
-
-                  <article
-                    className={`carbon-step ${
-                      automaticModels.length ? "is-complete" : "is-current"
-                    }`}
-                  >
-                    <div className="carbon-step-top">
-                      <span className="carbon-step-number">03</span>
-                      <Badge
-                        value={automaticModels.length ? "approved" : "draft"}
-                        label={
-                          automaticModels.length
-                            ? `${automaticModels.length} metode siap`
-                            : "Metode belum siap"
-                        }
-                      />
-                    </div>
-                    <div className="carbon-step-icon">
-                      <Leaf size={20} />
-                    </div>
-                    <h3>Metode perhitungan</h3>
-                    <strong className="carbon-step-value">
-                      {automaticModels.length}
-                      <small> model otomatis siap</small>
-                    </strong>
-                    <p>
-                      Peneliti memilih template rumus dan mengisi parameter
-                      berdasarkan referensi ilmiah.
-                    </p>
-                    {canReview ? (
-                      <button
-                        className="carbon-step-link"
-                        onClick={() => setTab("models")}
-                      >
-                        Atur metode <ChevronRight size={15} />
-                      </button>
-                    ) : (
-                      <span className="carbon-step-foot">
-                        Diatur oleh peneliti atau administrator
-                      </span>
-                    )}
-                  </article>
-
-                  <article
-                    className={`carbon-step ${
-                      currentEstimateCount ? "is-complete" : "is-current"
-                    }`}
-                  >
-                    <div className="carbon-step-top">
-                      <span className="carbon-step-number">04</span>
-                      <Badge
-                        value={
-                          approvedEstimateCount
-                            ? "approved"
-                            : currentEstimateCount
-                            ? "draft"
-                            : "neutral"
-                        }
-                        label={
-                          approvedEstimateCount
-                            ? "Final"
-                            : currentEstimateCount
-                            ? "Perlu tinjauan"
-                            : "Belum berjalan"
-                        }
-                      />
-                    </div>
-                    <div className="carbon-step-icon">
-                      <TrendingUp size={20} />
-                    </div>
-                    <h3>Hitung dan tinjau</h3>
-                    <strong className="carbon-step-value">
-                      {currentEstimateCount}
-                      <small> hasil tersedia</small>
-                    </strong>
-                    <p>
-                      Jalankan analisis. Hasil baru akan masuk sebagai draf
-                      untuk ditinjau.
-                    </p>
-                    {canReview ? (
-                      <button
-                        className="carbon-step-link"
-                        disabled={!canStartRun || busy}
-                        onClick={() => open("run")}
-                      >
-                        Jalankan analisis <ChevronRight size={15} />
-                      </button>
-                    ) : (
-                      <span className="carbon-step-foot">
-                        Menunggu peneliti atau administrator
-                      </span>
-                    )}
-                  </article>
+                <div>
+                  <span className="eyebrow">TAHAP 01 · INVENTARIS</span>
+                  <h2>Siapkan data inventaris</h2>
+                  <p>
+                    Gunakan inventaris yang sudah tersimpan atau unggah berkas
+                    baru untuk memulai.
+                  </p>
                 </div>
+              </div>
 
-                <div className="carbon-workflow-note">
+              <div className="carbon-inventory-summary">
+                <div>
+                  <span>Data pohon pada survei</span>
+                  <strong>{trees.length.toLocaleString("id-ID")}</strong>
+                </div>
+                <div>
+                  <span>Impor tersimpan</span>
+                  <strong>
+                    {importBatches.length.toLocaleString("id-ID")}
+                  </strong>
+                </div>
+                <div>
+                  <span>Pengukuran tercatat</span>
+                  <strong>{observations.length.toLocaleString("id-ID")}</strong>
+                </div>
+              </div>
+
+              {!survey ? (
+                <div className="carbon-inventory-empty">
                   <Info size={18} />
                   <div>
-                    <strong>Di mana data diperiksa?</strong>
+                    <strong>Survei belum dipilih</strong>
                     <p>
-                      Buka tab <b>Periksa pengukuran</b>. Petugas lapangan
-                      mengirim catatan yang sudah lengkap. Peneliti atau
-                      administrator memeriksa lalu menyetujuinya. Jika diminta
-                      perbaikan, klik nama pohon untuk membuka detail, masuk ke
-                      tab <b>Pengukuran</b>, pilih <b>Koreksi catatan</b>, lalu
-                      kirim ulang.
+                      Pilih survei aktif untuk melihat inventaris dan riwayat
+                      impornya.
                     </p>
                   </div>
                 </div>
-
-                <section
-                  className="carbon-role-guide"
-                  aria-label="Pembagian tugas pengguna"
-                >
-                  <div className="carbon-role-guide-heading">
-                    <span className="eyebrow">PEMBAGIAN TUGAS</span>
-                    <h3>Siapa melakukan apa?</h3>
-                    <p>
-                      Setiap pengguna hanya perlu mengerjakan bagian sesuai
-                      perannya.
-                    </p>
-                  </div>
-                  <div className="carbon-role-grid">
-                    <article className="carbon-role-card">
-                      <span className="carbon-role-number">01</span>
-                      <strong>Petugas lapangan</strong>
-                      <p>
-                        Unggah data, periksa kembali angka pengukuran, lalu
-                        kirim catatan agar diperiksa.
-                      </p>
-                    </article>
-                    <article className="carbon-role-card">
-                      <span className="carbon-role-number">02</span>
-                      <strong>Peneliti / administrator</strong>
-                      <p>
-                        Periksa dan setujui pengukuran, pilih metode yang
-                        memiliki referensi, lalu tinjau hasil karbon.
-                      </p>
-                    </article>
-                    <article className="carbon-role-card">
-                      <span className="carbon-role-number">03</span>
-                      <strong>Sistem</strong>
-                      <p>
-                        Hitung nilai karbon, simpan sumber perhitungan, dan
-                        tandai data yang belum memenuhi syarat.
-                      </p>
-                    </article>
-                  </div>
-                </section>
-
-                {canReview && !automaticModels.length && (
-                  <div className="carbon-readiness-callout">
-                    <div className="carbon-callout-icon">
-                      <LockKeyhole size={18} />
+              ) : importBatches.length > 0 ? (
+                <div className="carbon-import-list">
+                  <div className="carbon-import-list-heading">
+                    <div>
+                      <strong>Berkas inventaris tersedia</strong>
+                      <span>Berkas yang pernah diimpor pada survei ini.</span>
                     </div>
-                    <div className="carbon-callout-copy">
-                      <strong>Belum ada model yang siap digunakan</strong>
-                      <p>
-                        Pilih salah satu template rumus, masukkan parameter
-                        berdasarkan publikasi, lalu setujui metode tersebut.
-                      </p>
-                    </div>
-                    <button
-                      className="button secondary small"
-                      onClick={() => setTab("models")}
-                    >
-                      Buka model
-                    </button>
-                  </div>
-                )}
-
-                {canReview &&
-                  approvedObservations.length > 0 &&
-                  !selectedModel && (
-                    <div className="carbon-readiness-callout">
-                      <div className="carbon-callout-icon">
-                        <TriangleAlert size={18} />
-                      </div>
-                      <div className="carbon-callout-copy">
-                        <strong>
-                          Pengukuran sudah disetujui, tetapi model otomatis
-                          belum tersedia
-                        </strong>
-                        <p>
-                          Model dengan metode impor eksternal tidak dapat
-                          menjalankan perhitungan otomatis.
-                        </p>
-                      </div>
+                    {canEdit && (
                       <button
                         className="button secondary small"
-                        onClick={() => setTab("models")}
+                        onClick={() => setInventoryImportOpen(true)}
                       >
-                        Pilih model
+                        <Upload size={14} /> Unggah berkas
                       </button>
-                    </div>
-                  )}
-
-                {latestRun && (
-                  <div className="carbon-last-run">
-                    <div className="section-heading">
-                      <div>
-                        <h2>Proses terakhir</h2>
-                        <span>{formatDate(latestRun.created_at)}</span>
-                      </div>
-                      <Badge
-                        value={latestRun.status}
-                        label={statusLabel(latestRun.status)}
-                      />
-                    </div>
-                    <div className="carbon-last-run-stats">
-                      <span>
-                        <b>{latestRun.estimate_ids?.length || 0}</b> hasil
-                        dibuat
-                      </span>
-                      <span>
-                        <b>{latestRun.diagnostics?.length || 0}</b> data perlu
-                        diperiksa
-                      </span>
-                    </div>
-                    {(latestRun.diagnostics?.length || 0) > 0 && (
-                      <details className="carbon-diagnostics">
-                        <summary>
-                          Lihat alasan data yang belum dapat dihitung
-                        </summary>
-                        {latestRun.diagnostics.map((item: any) => (
-                          <div
-                            className="carbon-diagnostic-row"
-                            key={item.tree_id}
-                          >
-                            <strong>{item.tree_tag || item.tree_id}</strong>
-                            <span>{(item.reasons || []).join(" ")}</span>
-                          </div>
-                        ))}
-                      </details>
                     )}
                   </div>
-                )}
-              </section>
-
-              <section className="surface carbon-latest-results">
-                <div className="section-heading">
-                  <div>
-                    <h2>Ringkasan hasil terbaru</h2>
+                  {importBatches.map((batch) => {
+                    const active = selectedImportId === batch.id;
+                    return (
+                      <button
+                        type="button"
+                        key={batch.id}
+                        className={`carbon-import-option ${
+                          active ? "is-selected" : ""
+                        }`}
+                        onClick={() => setSelectedImportId(batch.id)}
+                        aria-pressed={active}
+                      >
+                        <span className="carbon-import-file-icon">
+                          <FileSpreadsheet size={18} />
+                        </span>
+                        <span className="carbon-import-file-copy">
+                          <strong>
+                            {batch.filename || "Berkas tanpa nama"}
+                          </strong>
+                          <small>
+                            {formatDate(batch.created_at)} ·{" "}
+                            {batch.valid_rows ?? 0} baris valid
+                          </small>
+                        </span>
+                        <span className="carbon-import-status">Tersimpan</span>
+                        <span className="carbon-import-select-mark">
+                          {active ? <CheckCircle2 size={18} /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <div className="carbon-inventory-confirmation">
+                    <CheckCircle2 size={17} />
                     <span>
-                      Nilai dari analisis yang sudah dijalankan untuk survei
-                      ini.
+                      {trees.length} catatan inventaris dari survei aktif sudah
+                      tersedia untuk tahap validasi. Memilih berkas di atas
+                      hanya menetapkan sumber impor yang ditampilkan; data pohon
+                      yang dianalisis tetap mengikuti survei aktif.
                     </span>
                   </div>
+                </div>
+              ) : (
+                <div className="carbon-inventory-empty">
+                  <FileSpreadsheet size={22} />
+                  <div>
+                    <strong>
+                      {trees.length > 0
+                        ? "Inventaris sudah tersedia, tetapi riwayat berkas impor tidak ditemukan"
+                        : "Belum ada berkas CSV/Excel tersimpan untuk survei ini"}
+                    </strong>
+                    <p>
+                      {trees.length > 0
+                        ? `${trees.length} catatan pohon sudah terhubung ke survei aktif. Anda tetap dapat melanjutkan validasi atau mengunggah berkas baru jika diperlukan.`
+                        : "Unggah inventaris pohon melalui formulir impor yang sama dengan halaman Data. Sistem akan memvalidasi berkas sebelum menyimpan data ke peta."}
+                    </p>
+                  </div>
+                  {canEdit && (
+                    <button
+                      className="button secondary small"
+                      onClick={() => setInventoryImportOpen(true)}
+                    >
+                      <Upload size={14} /> Unggah berkas
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {trees.length > 0 && (
+                <div className="carbon-inventory-footer">
+                  <span>
+                    <CheckCircle2 size={16} /> Data inventaris tersedia
+                  </span>
                   <button
-                    className="button secondary small"
-                    onClick={() => setTab("estimates")}
+                    className="button primary"
+                    onClick={() => setTab("measurements")}
                   >
-                    Semua hasil <ArrowUpRight size={14} />
+                    Lanjutkan <ArrowRight size={15} />
                   </button>
                 </div>
-                {estimates.length ? (
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Identitas</th>
-                          <th>Karbon</th>
-                          <th>Model</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {estimates.slice(0, 8).map((estimate) => (
-                          <tr key={estimate.id}>
-                            <td>
-                              <button
-                                className="table-link"
-                                onClick={() => onTreeSelect(estimate.tree_id)}
-                              >
-                                {estimate.tree_tag}
-                              </button>
-                            </td>
-                            <td>{numberOrDash(estimate.carbon_kg)} kg C</td>
-                            <td>{estimate.provenance?.model?.name || "—"}</td>
-                            <td>
-                              <Badge
-                                value={
-                                  estimate.stale
-                                    ? "changes_requested"
-                                    : estimate.status
-                                }
-                                label={
-                                  estimate.stale
-                                    ? "Perlu hitung ulang"
-                                    : statusLabel(estimate.status)
-                                }
-                              />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <Empty
-                    title="Belum ada hasil karbon"
-                    icon={<Leaf size={28} />}
-                  >
-                    Setelah validasi pengukuran dan model disetujui, jalankan
-                    analisis untuk menghasilkan nilai karbon.
-                  </Empty>
-                )}
-              </section>
-            </>
+              )}
+            </section>
           ) : tab === "measurements" ? (
             <section className="surface carbon-data-surface">
               <div className="section-heading carbon-section-heading">
@@ -2506,6 +2822,19 @@ export default function CarbonPage({
             </button>
           </div>
         </Modal>
+      )}
+
+      {inventoryImportOpen && survey && (
+        <DataImportModal
+          site={site}
+          survey={survey}
+          onClose={() => setInventoryImportOpen(false)}
+          onSaved={(message) => {
+            setInventoryImportOpen(false);
+            refreshAll();
+            notify(message || "Inventaris berhasil disimpan.");
+          }}
+        />
       )}
 
       {modal === "import" && survey && (
