@@ -18,6 +18,7 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  TrendingUp,
 } from "lucide-react";
 import type { Site, Survey, User } from "../types";
 import { roleLabels } from "../types";
@@ -44,6 +45,7 @@ const navGroups: NavGroup[] = [
     title: "Analisis & Tinjauan",
     items: [
       ["carbon", "Analisis karbon", ChartNoAxesCombined],
+      ["forecast", "Prakiraan pohon", TrendingUp],
       ["reports", "Laporan", FileText],
       ["review", "Tinjauan peta", ClipboardCheck],
     ],
@@ -580,6 +582,7 @@ const pageTitles: Record<string, string> = {
   data: "SURVEI & DATA",
   fieldwork: "PROTOKOL LAPANGAN",
   carbon: "ANALISIS KARBON",
+  forecast: "PRAKIRAAN POHON",
   reports: "LAPORAN",
   review: "TINJAUAN",
   settings: "KAWASAN & TIM",

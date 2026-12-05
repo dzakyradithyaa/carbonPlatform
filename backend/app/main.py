@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from . import core, lidar, carbon, jobs, fieldwork, demo_fixtures
+from . import core, lidar, carbon, jobs, fieldwork, demo_fixtures, forecast
 from .db import ASSET_DIR, SessionLocal, engine
 from .migrate import migrate
 from .seed import seed
@@ -38,6 +38,7 @@ app.include_router(carbon.router)
 app.include_router(jobs.router)
 app.include_router(fieldwork.router)
 app.include_router(demo_fixtures.router)
+app.include_router(forecast.router)
 
 @app.middleware('http')
 async def headers(request:Request,call_next):
