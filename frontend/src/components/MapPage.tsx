@@ -92,6 +92,8 @@ type Props = {
   notify: Setter<string>;
 };
 
+const TABLE_PAGE = 200;
+
 const th: CSSProperties = {
   textAlign: "left",
   padding: "12px 15px",
@@ -1458,6 +1460,9 @@ export default function MapPage(p: Props) {
     }
   };
 
+  // Tabel dirender bertahap: ribuan baris sekaligus membuat panel macet.
+  const [tableLimit, setTableLimit] = useState(TABLE_PAGE);
+  useEffect(() => setTableLimit(TABLE_PAGE), [visibleTrees, drawerSearch]);
   const inventory = useMemo(
     () =>
       visibleTrees.filter((tree) => {
@@ -1928,7 +1933,7 @@ export default function MapPage(p: Props) {
                               </tr>
                             </thead>
                             <tbody>
-                              {inventory.map((tree) => {
+                              {inventory.slice(0, tableLimit).map((tree) => {
                                 const isSelected = tree.id === selectedId;
                                 const isRowHovered = hoveredRowId === tree.id;
                                 const cond =
@@ -2024,6 +2029,40 @@ export default function MapPage(p: Props) {
                                   </tr>
                                 );
                               })}
+                              {inventory.length > tableLimit && (
+                                <tr>
+                                  <td
+                                    colSpan={9}
+                                    style={{
+                                      padding: "10px 12px",
+                                      textAlign: "center",
+                                      fontSize: 12,
+                                      color: "#5b6670",
+                                    }}
+                                  >
+                                    Menampilkan {tableLimit.toLocaleString("id-ID")} dari{" "}
+                                    {inventory.length.toLocaleString("id-ID")} pohon.{" "}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setTableLimit((n) => n + TABLE_PAGE)
+                                      }
+                                      style={{
+                                        border: "1px solid #dfe3e7",
+                                        background: "#ffffff",
+                                        borderRadius: 6,
+                                        padding: "4px 10px",
+                                        fontSize: 12,
+                                        fontWeight: 600,
+                                        cursor: "pointer",
+                                        marginLeft: 6,
+                                      }}
+                                    >
+                                      Tampilkan {TABLE_PAGE} lagi
+                                    </button>
+                                  </td>
+                                </tr>
+                              )}
                             </tbody>
                           </table>
                         ) : (

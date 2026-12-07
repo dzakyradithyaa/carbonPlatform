@@ -374,6 +374,12 @@ export default function TreeMap(props: Props) {
   const [fieldworkPlots, setFieldworkPlots] = useState<any[]>([]);
   const { lite } = useLiteMode();
   const treeLayerRef = useRef<TreeLayer3D | null>(null);
+  const featureIdByMemberRef = useRef(new Map<string, string>());
+  const selectionRef = useRef<{ tree: string | null; plot: string | null }>({
+    tree: null,
+    plot: null,
+  });
+  const [dataSeq, setDataSeq] = useState(0);
   const plotInventory = useMemo(
     () => buildPlotInventory(fieldworkPlots, props.allTrees || props.trees),
     [fieldworkPlots, props.allTrees, props.trees]
@@ -623,8 +629,10 @@ export default function TreeMap(props: Props) {
           "line-dasharray": [4, 3],
         },
       });
-      map.addSource("trees", { type: "geojson", data: empty });
-      map.addSource("crowns", { type: "geojson", data: empty });
+      // promoteId: status terpilih memakai feature-state, jadi memilih pohon
+      // tidak perlu mengirim ulang ribuan fitur ke worker peta.
+      map.addSource("trees", { type: "geojson", data: empty, promoteId: "id" });
+      map.addSource("crowns", { type: "geojson", data: empty, promoteId: "id" });
 
       // Batas luar area survei: mengikuti footprint TIFF bila bounds tersedia,
       // atau kotak yang mengurung plot paling utara/selatan/timur/barat.
@@ -648,7 +656,7 @@ export default function TreeMap(props: Props) {
       });
 
       // Petak analisis plot 10×10 m. Satu poligon mewakili satu kode PLOT dari CSV.
-      map.addSource("plot-grid", { type: "geojson", data: empty });
+      map.addSource("plot-grid", { type: "geojson", data: empty, promoteId: "id" });
       map.addLayer({
         id: "plot-grid-fill",
         type: "fill",
@@ -657,7 +665,7 @@ export default function TreeMap(props: Props) {
           "fill-color": ["get", "color"],
           "fill-opacity": [
             "case",
-            ["boolean", ["get", "selected"], false],
+            ["boolean", ["feature-state", "selected"], false],
             0.66,
             0.45,
           ],
@@ -670,13 +678,13 @@ export default function TreeMap(props: Props) {
         paint: {
           "line-color": [
             "case",
-            ["boolean", ["get", "selected"], false],
+            ["boolean", ["feature-state", "selected"], false],
             "#163d2b",
             "#ffffff",
           ],
           "line-width": [
             "case",
-            ["boolean", ["get", "selected"], false],
+            ["boolean", ["feature-state", "selected"], false],
             3,
             1.25,
           ],
@@ -708,7 +716,7 @@ export default function TreeMap(props: Props) {
           "fill-color": ["get", "color"],
           "fill-opacity": [
             "case",
-            ["boolean", ["get", "selected"], false],
+            ["boolean", ["feature-state", "selected"], false],
             0.45,
             0.23,
           ],
@@ -721,11 +729,11 @@ export default function TreeMap(props: Props) {
         paint: {
           "line-color": [
             "case",
-            ["boolean", ["get", "selected"], false],
+            ["boolean", ["feature-state", "selected"], false],
             "#223416",
             ["get", "color"],
           ],
-          "line-width": ["case", ["boolean", ["get", "selected"], false], 3, 1],
+          "line-width": ["case", ["boolean", ["feature-state", "selected"], false], 3, 1],
         },
       });
       // Pohon 3D bercabang (three.js custom layer).
@@ -734,13 +742,12 @@ export default function TreeMap(props: Props) {
         id: "tree-halos",
         type: "circle",
         source: "trees",
-        filter: ["==", ["get", "selected"], true],
         paint: {
-          "circle-radius": 16,
+          "circle-radius": ["case", ["boolean", ["feature-state", "selected"], false], 16, 0],
           "circle-color": "#ffffff",
-          "circle-opacity": 0.85,
+          "circle-opacity": ["case", ["boolean", ["feature-state", "selected"], false], 0.85, 0],
           "circle-stroke-color": "#334d22",
-          "circle-stroke-width": 1,
+          "circle-stroke-width": ["case", ["boolean", ["feature-state", "selected"], false], 1, 0],
         },
       });
       map.addLayer({
@@ -864,13 +871,22 @@ export default function TreeMap(props: Props) {
       }
       p.onSelectPlot?.(null);
     });
+    // Cek kursor maksimal sekali per frame (ribuan pohon diperiksa tiap kali).
+    let hoverFrame = 0;
+    let hoverPoint: maplibregl.Point | null = null;
     map.on("mousemove", (e) => {
       if (modeRef.current !== "browse") return;
-      const hits = map.queryRenderedFeatures(e.point, {
-        layers: ["tree-points", "tree-crown-fill", "plot-grid-fill"],
+      hoverPoint = e.point;
+      if (hoverFrame) return;
+      hoverFrame = requestAnimationFrame(() => {
+        hoverFrame = 0;
+        if (!hoverPoint || modeRef.current !== "browse") return;
+        const hits = map.queryRenderedFeatures(hoverPoint, {
+          layers: ["tree-points", "tree-crown-fill", "plot-grid-fill"],
+        });
+        map.getCanvas().style.cursor =
+          hits.length || treeLayer.pick(hoverPoint) ? "pointer" : "";
       });
-      map.getCanvas().style.cursor =
-        hits.length || treeLayer.pick(e.point) ? "pointer" : "";
     });
     const observer = new ResizeObserver(() => map.resize());
     observer.observe(container.current);
@@ -982,7 +998,6 @@ export default function TreeMap(props: Props) {
             measured_trees: measured,
             trees: logicalGroups.length,
             stems: plot.summary?.stems ?? 0,
-            selected: String(plot.id) === String(props.selectedPlotId || ""),
             has_carbon: avg != null,
           },
         };
@@ -1013,6 +1028,7 @@ export default function TreeMap(props: Props) {
     const pointFeatures: any[] = [];
     const crownFeatures: any[] = [];
     const treeSpecs: TreeSpec[] = [];
+    const featureIdByMember = new Map<string, string>();
     const plotByCode = new Map(
       plotInventory.map((plot) => [normalizePlotCode(plot.code), plot])
     );
@@ -1028,9 +1044,7 @@ export default function TreeMap(props: Props) {
           visibleIds.has(member.id)
         );
         if (!visibleMembers.length) return;
-        const tree =
-          logicalTree.trees.find((member) => member.id === props.selectedId) ||
-          visibleMembers[0];
+        const tree = visibleMembers[0];
         let position: [number, number] | null = null;
         let positionSource = "visual_only";
         const gpsMember = logicalTree.trees.find(
@@ -1092,9 +1106,6 @@ export default function TreeMap(props: Props) {
               ? "#629575"
               : "#a3bea1";
         }
-        const selected = logicalTree.trees.some(
-          (member) => member.id === props.selectedId
-        );
         const plotId = plot?.id ? String(plot.id) : "";
         const heights = logicalTree.trees
           .map((member) => Number(member.observation?.height_m))
@@ -1115,8 +1126,10 @@ export default function TreeMap(props: Props) {
           plot_code: plotCode,
           position_source: positionSource,
           color,
-          selected,
         };
+        // Semua batang pohon logis dipetakan ke satu fitur/pohon 3D.
+        for (const member of logicalTree.trees)
+          featureIdByMember.set(member.id, tree.id);
         pointFeatures.push({
           type: "Feature",
           geometry: { type: "Point", coordinates: position },
@@ -1132,7 +1145,7 @@ export default function TreeMap(props: Props) {
           lat: position[1],
           heightM: treeHeight,
           color,
-          selected,
+          selected: false,
           bare: condition === "dead",
           equivalentDbhCm: equivalentDbh,
           stems: logicalTree.trees.flatMap((member) => {
@@ -1179,7 +1192,6 @@ export default function TreeMap(props: Props) {
         tree.condition || tree.observation?.condition || "unknown";
       const color =
         condition === "unknown" ? "#4f8a55" : colors[condition] || "#4f8a55";
-      const selected = tree.id === props.selectedId;
       const properties = {
         id: tree.id,
         tag: tree.tag,
@@ -1187,8 +1199,8 @@ export default function TreeMap(props: Props) {
         plot_code: "",
         position_source: "recorded",
         color,
-        selected,
       };
+      featureIdByMember.set(tree.id, tree.id);
       const position: [number, number] = [tree.longitude, tree.latitude];
       pointFeatures.push({
         type: "Feature",
@@ -1209,7 +1221,7 @@ export default function TreeMap(props: Props) {
             ? Math.max(2, Math.min(22, looseHeight))
             : 4.5,
         color,
-        selected,
+        selected: false,
         bare: condition === "dead",
         equivalentDbhCm: hasDbh ? looseDbh : null,
         stems: [{ dbhCm: hasDbh ? looseDbh : null }],
@@ -1232,20 +1244,44 @@ export default function TreeMap(props: Props) {
       type: "FeatureCollection",
       features: crownFeatures,
     });
+    featureIdByMemberRef.current = featureIdByMember;
     treeLayerRef.current?.setTrees(treeSpecs, { lite });
+    setDataSeq((n) => n + 1);
   }, [
     ready,
     plotInventory,
     props.trees,
     props.allTrees,
-    props.selectedId,
-    props.selectedPlotId,
     props.colorMode,
     props.carbonValues,
     lite,
     props.multispectral?.bounds,
     props.layer?.bounds,
   ]);
+
+  // Sorotan pohon & plot terpilih: hanya feature-state dan warna satu pohon 3D,
+  // tanpa membangun ulang data peta.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const prev = selectionRef.current;
+    const treeFeature = props.selectedId
+      ? featureIdByMemberRef.current.get(props.selectedId) ?? null
+      : null;
+    const plotFeature = props.selectedPlotId ? String(props.selectedPlotId) : null;
+    const setState = (source: string, id: string | null, selected: boolean) => {
+      if (!id || !map.getSource(source)) return;
+      map.setFeatureState({ source, id }, { selected });
+    };
+    setState("trees", prev.tree, false);
+    setState("crowns", prev.tree, false);
+    setState("plot-grid", prev.plot, false);
+    setState("trees", treeFeature, true);
+    setState("crowns", treeFeature, true);
+    setState("plot-grid", plotFeature, true);
+    selectionRef.current = { tree: treeFeature, plot: plotFeature };
+    treeLayerRef.current?.setSelected(treeFeature);
+  }, [ready, dataSeq, props.selectedId, props.selectedPlotId]);
 
   useEffect(() => {
     const map = mapRef.current;

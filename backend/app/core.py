@@ -726,6 +726,9 @@ CONDITION_ALIASES = {
 
 DECIMAL_COMMA_RE = re.compile(r"^-?\d+,\d+$")
 NUMERIC_FIELDS = {"longitude", "latitude", "dbh_cm", "height_m", "position_accuracy_m"}
+# LiDAR tree inventories cover a whole site in one file (~18,500 trees for
+# Nyamplung), so a batch must hold more than a field plot sheet.
+MAX_IMPORT_ROWS = 50_000
 
 
 def _norm_col_key(raw: str) -> str:
@@ -819,8 +822,8 @@ async def import_preview(
             raw_rows = list(reader)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as error:
         raise HTTPException(422, f"Unable to read inventory: {error}")
-    if len(raw_rows) > 10000 or not raw_rows:
-        raise HTTPException(422, "Import between 1 and 10,000 trees per batch")
+    if len(raw_rows) > MAX_IMPORT_ROWS or not raw_rows:
+        raise HTTPException(422, f"Import between 1 and {MAX_IMPORT_ROWS:,} trees per batch")
     rows, errors, seen = [], [], set()
     site_trees = list(db.scalars(select(Tree).where(Tree.site_id == site_id)))
     trees_by_tag = {tree.tag: tree for tree in site_trees}
@@ -979,13 +982,22 @@ def commit_import(batch_id: str, user: User = Depends(require_editor), db: Sessi
         remeasure_observation_ids.append(observation.id)
         observation_count += 1
         audit(db, user, batch.site_id, "observation.created", after=serialize(observation), reason=f"Pengukuran ulang dari impor {batch.id}", tree_id=tree.id)
+    # Insert all new trees in one flush (a LiDAR inventory can hold ~18,000
+    # trees; flushing and querying per tree made the commit take minutes).
+    new_trees = []
     for item in new_rows:
         values = {key: value for key, value in item["tree"].items() if key != "survey_id"}
         tree = Tree(**values, created_by=user.id)
         db.add(tree)
+        new_trees.append((item, tree, values))
+    if new_trees:
         db.flush()
+    for item, tree, values in new_trees:
         tree_ids.append(tree.id)
-        geometry_revision(db, tree, batch.survey_id, user, f"Inventory import {batch.id}", values)
+        # Same record geometry_revision() writes for a tree with no prior
+        # revision in this survey, without its lookup query.
+        crown = values.get("crown_geojson")
+        db.add(TreeGeometryRevision(tree_id=tree.id, survey_id=batch.survey_id, longitude=tree.longitude, latitude=tree.latitude, crown_geojson=crown, crown_area_m2=crown_area(crown), revision=1, actor_id=user.id, reason=f"Inventory import {batch.id}"))
         if item["observation"]:
             db.add(Observation(tree_id=tree.id, observer_id=user.id, **item["observation"]))
             observation_count += 1

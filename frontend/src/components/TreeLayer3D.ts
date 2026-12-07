@@ -67,20 +67,27 @@ function mulberry32(seed: number) {
   };
 }
 
+/**
+ * Penampung segitiga. Warna disimpan sebagai warna dasar x faktor terang
+ * (`shade`), sehingga warna satu pohon bisa diganti (mis. saat dipilih) tanpa
+ * membangun ulang geometrinya.
+ */
 class Buf {
   pos: number[] = [];
   col: number[] = [];
-  tri(a: V3, b: V3, c: V3, rgb: RGB) {
+  shade: number[] = [];
+  get vertexCount() {
+    return this.pos.length / 3;
+  }
+  tri(a: V3, b: V3, c: V3, base: RGB, k = 1) {
     this.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    this.col.push(...rgb, ...rgb, ...rgb);
+    const r = Math.min(1, base[0] * k);
+    const g = Math.min(1, base[1] * k);
+    const bl = Math.min(1, base[2] * k);
+    this.col.push(r, g, bl, r, g, bl, r, g, bl);
+    this.shade.push(k, k, k);
   }
 }
-
-const tint = (c: RGB, k: number): RGB => [
-  Math.min(1, c[0] * k),
-  Math.min(1, c[1] * k),
-  Math.min(1, c[2] * k),
-];
 
 /* ------------------------------ primitif ------------------------------ */
 
@@ -90,7 +97,8 @@ function cylinder(
   p1: V3,
   r0: number,
   r1: number,
-  color: RGB,
+  base: RGB,
+  k: number,
   sides: number
 ) {
   const axis = norm(sub(p1, p0));
@@ -112,8 +120,8 @@ function cylinder(
     const a1 = ring(p0, r0, k + 1);
     const b0 = ring(p1, r1, k);
     const b1 = ring(p1, r1, k + 1);
-    b.tri(a0, a1, b1, color);
-    b.tri(a0, b1, b0, color);
+    b.tri(a0, a1, b1, base, k);
+    b.tri(a0, b1, b0, base, k);
   }
 }
 
@@ -167,7 +175,7 @@ function blob(
     );
     const az = (uniq[face[0]][2] + uniq[face[1]][2] + uniq[face[2]][2]) / 3;
     const s = light * (1 + (rng() - 0.5) * 0.2 + az * 0.2);
-    b.tri(vs[0], vs[1], vs[2], tint(base, s));
+    b.tri(vs[0], vs[1], vs[2], base, s);
   }
 }
 
@@ -229,7 +237,8 @@ function genTree(bark: Buf, leaf: Buf, rng: () => number, o: TreeOpts) {
     [o.x, o.y, 0.22],
     collar * 1.35 + o.spread,
     collar * 1.05 + o.spread * 0.8,
-    tint(o.bark, 0.8),
+    o.bark,
+    0.8,
     sides + 1
   );
 
@@ -245,7 +254,8 @@ function genTree(bark: Buf, leaf: Buf, rng: () => number, o: TreeOpts) {
         leaderAt(i, t1),
         rad(i, t0),
         rad(i, t1),
-        tint(o.bark, 0.92 + rng() * 0.16),
+        o.bark,
+        0.92 + rng() * 0.16,
         sides
       );
     }
@@ -312,7 +322,8 @@ function genTree(bark: Buf, leaf: Buf, rng: () => number, o: TreeOpts) {
         next,
         r0 * (1 - 0.22 * k),
         r0 * (1 - 0.22 * (k + 1)),
-        tint(o.bark, 0.9 + rng() * 0.15),
+        o.bark,
+        0.9 + rng() * 0.15,
         sides
       );
       pts.push(next);
@@ -338,7 +349,8 @@ function genTree(bark: Buf, leaf: Buf, rng: () => number, o: TreeOpts) {
           next,
           r0 * 0.5 * (1 - 0.3 * k),
           r0 * 0.5 * (1 - 0.3 * (k + 1)),
-          tint(o.bark, 0.9 + rng() * 0.15),
+          o.bark,
+          0.9 + rng() * 0.15,
           Math.max(4, sides - 2)
         );
         c2 = next;
@@ -372,6 +384,40 @@ function genTree(bark: Buf, leaf: Buf, rng: () => number, o: TreeOpts) {
   for (let i = l0 + 2; i < leaf.pos.length; i += 3) leaf.pos[i] *= k;
 }
 
+
+/* ---------------------------- ukuran & warna ---------------------------- */
+
+const LEAF_SELECTED = "#e0a52e";
+const BARK_DEFAULT = "#6b4a2f";
+const BARK_SELECTED = "#7b451e";
+const BARK_DEAD = "#5d544a";
+
+function rgbOf(hex: string): RGB {
+  const c = new THREE.Color(hex);
+  return [c.r, c.g, c.b];
+}
+
+function treeColors(spec: TreeSpec, selected: boolean): { leaf: RGB; bark: RGB } {
+  return {
+    leaf: rgbOf(selected ? LEAF_SELECTED : spec.color),
+    bark: rgbOf(spec.bare ? BARK_DEAD : selected ? BARK_SELECTED : BARK_DEFAULT),
+  };
+}
+
+/** Jari-jari tajuk (m), sama untuk pohon detail maupun pohon sederhana. */
+function crownRadiusOf(spec: TreeSpec): number {
+  const dbhCrown =
+    spec.equivalentDbhCm != null ? 0.44 + spec.equivalentDbhCm * 0.018 : 0.7;
+  return clamp(Math.max(dbhCrown * 1.12, spec.heightM * 0.22), 0.6, 4.5);
+}
+
+function stemRadiusOf(spec: TreeSpec): number {
+  const d = spec.equivalentDbhCm;
+  return d != null && Number.isFinite(d) ? clamp((d / 200) * 1.8, 0.07, 0.28) : 0.11;
+}
+
+/* --------------------------- pohon detail --------------------------- */
+
 function buildTree(
   bark: Buf,
   leaf: Buf,
@@ -379,7 +425,8 @@ function buildTree(
   spec: TreeSpec,
   x: number,
   y: number,
-  lite: boolean
+  lite: boolean,
+  selected: boolean
 ): number {
   const rng = mulberry32(seedOf(spec.id));
   const H = spec.heightM;
@@ -414,16 +461,10 @@ function buildTree(
     };
   });
 
-  const dbhCrown =
-    spec.equivalentDbhCm != null ? 0.44 + spec.equivalentDbhCm * 0.018 : 0.7;
-  const crownR0 = clamp(Math.max(dbhCrown * 1.12, H * 0.22), 0.6, 4.5);
+  const crownR0 = crownRadiusOf(spec);
   const spread = multi ? 0.04 + 0.02 * n : 0;
   const lean = multi ? Math.min(0.9, 0.35 + 0.12 * n) : 0;
-
-  const leafC = new THREE.Color(spec.selected ? "#e0a52e" : spec.color);
-  const barkC = new THREE.Color(
-    spec.bare ? "#5d544a" : spec.selected ? "#7b451e" : "#6b4a2f"
-  );
+  const colors = treeColors(spec, selected);
 
   genTree(bark, leaf, rng, {
     x,
@@ -433,15 +474,15 @@ function buildTree(
     stems: infos,
     spread,
     lean,
-    leaf: [leafC.r, leafC.g, leafC.b],
-    bark: [barkC.r, barkC.g, barkC.b],
+    leaf: colors.leaf,
+    bark: colors.bark,
     lite,
     bare: !!spec.bare,
   });
 
   // Bayangan datar di tanah.
   const sr = crownR0 * 1.05 + lean;
-  const seg = 16;
+  const seg = lite ? 10 : 16;
   for (let k = 0; k < seg; k++) {
     const a0 = (k / seg) * Math.PI * 2;
     const a1 = ((k + 1) / seg) * Math.PI * 2;
@@ -455,9 +496,127 @@ function buildTree(
   return crownR0;
 }
 
+/* ------------------- pohon sederhana (instanced) ------------------- */
+
+// Geometri satuan: x,y dikali jari-jari (tajuk/batang), z dikali tinggi pohon.
+// Warna simpul hanya faktor terang (abu-abu); warna asli dari warna instance.
+
+function shadedGeometry(buf: Buf): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(buf.pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(buf.col, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function unitTrunk(): THREE.BufferGeometry {
+  const b = new Buf();
+  cylinder(b, [0, 0, 0], [0, 0, 0.62], 1.25, 0.7, [1, 1, 1], 1, 6);
+  return shadedGeometry(b);
+}
+
+function unitCrown(seed: number): THREE.BufferGeometry {
+  const b = new Buf();
+  const rng = mulberry32(seed);
+  const white: RGB = [1, 1, 1];
+  // Tajuk utama + dua gugus samping + pucuk, agar siluet tidak bulat sempurna.
+  blob(b, [0, 0, 0.64], 0.86, white, 0.92, rng, 0.38);
+  for (let k = 0; k < 2; k++) {
+    const a = rng() * Math.PI * 2 + k * Math.PI;
+    blob(
+      b,
+      [Math.cos(a) * 0.42, Math.sin(a) * 0.42, 0.55 + rng() * 0.08],
+      0.58,
+      white,
+      0.86 + rng() * 0.1,
+      rng,
+      0.42
+    );
+  }
+  blob(b, [0, 0, 0.86], 0.5, white, 1.08, rng, 0.3);
+  // Normalisasi: titik tertinggi = 1 (tinggi pohon).
+  let maxZ = 0.001;
+  for (let i = 2; i < b.pos.length; i += 3) maxZ = Math.max(maxZ, b.pos[i]);
+  for (let i = 2; i < b.pos.length; i += 3) b.pos[i] /= maxZ;
+  return shadedGeometry(b);
+}
+
+function unitShadow(): THREE.BufferGeometry {
+  const b = new Buf();
+  const seg = 10;
+  for (let k = 0; k < seg; k++) {
+    const a0 = (k / seg) * Math.PI * 2;
+    const a1 = ((k + 1) / seg) * Math.PI * 2;
+    b.tri(
+      [0, 0, 0.04],
+      [Math.cos(a0), Math.sin(a0), 0.04],
+      [Math.cos(a1), Math.sin(a1), 0.04],
+      [0, 0, 0]
+    );
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
+  return g;
+}
+
+const CROWN_VARIANTS = 3;
+let UNIT: {
+  trunk: THREE.BufferGeometry;
+  crowns: THREE.BufferGeometry[];
+  shadow: THREE.BufferGeometry;
+} | null = null;
+function unitGeometries() {
+  if (!UNIT) {
+    UNIT = {
+      trunk: unitTrunk(),
+      crowns: Array.from({ length: CROWN_VARIANTS }, (_, i) =>
+        unitCrown(0x9e3779b9 + i * 7919)
+      ),
+      shadow: unitShadow(),
+    };
+  }
+  return UNIT;
+}
+
 /* ------------------------------- layer ------------------------------- */
 
-type Entry = { spec: TreeSpec; x: number; y: number; crownR: number };
+/**
+ * Batas jumlah pohon yang masih dibangun detail seluruhnya. Di atas batas ini
+ * (mis. inventaris LiDAR ~18.000 pohon) semua pohon digambar sebagai satu set
+ * instance sederhana (beberapa draw call saja), dan hanya pohon di sekitar
+ * pusat pandangan yang dibangun detail ketika peta di-zoom dekat.
+ */
+const DETAIL_LIMIT = 1500;
+const NEAR_ZOOM = 18.4;
+const NEAR_MAX = 150;
+
+type Entry = {
+  spec: TreeSpec;
+  x: number;
+  y: number;
+  crownR: number;
+  stemR: number;
+  variant: number;
+  slot: number; // indeks pada InstancedMesh varian tajuknya
+  rot: number;
+};
+
+type Range = { b0: number; b1: number; l0: number; l1: number };
+
+type DetailMeshes = {
+  shadow?: THREE.Mesh;
+  bark?: THREE.Mesh;
+  leaf?: THREE.Mesh;
+  barkShade: Float32Array;
+  leafShade: Float32Array;
+  ranges: Map<number, Range>; // indeks entry -> rentang simpul
+};
+
+type InstancedSet = {
+  trunk: THREE.InstancedMesh;
+  crowns: THREE.InstancedMesh[];
+  shadow: THREE.InstancedMesh;
+};
 
 export class TreeLayer3D implements CustomLayerInterface {
   id = "trees-3d";
@@ -474,7 +633,15 @@ export class TreeLayer3D implements CustomLayerInterface {
   private specs: TreeSpec[] = [];
   private lite = false;
   private entries: Entry[] = [];
+  private indexById = new Map<string, number>();
+  private selectedId: string | null = null;
   private lastProj = new THREE.Matrix4();
+  private model: THREE.Matrix4;
+
+  private instanced?: InstancedSet;
+  private detail?: DetailMeshes;
+  private nearKey = "";
+  private nearSet = new Set<number>();
 
   private barkMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
@@ -494,12 +661,17 @@ export class TreeLayer3D implements CustomLayerInterface {
     side: THREE.DoubleSide,
   });
 
+  private onMoveEnd = () => this.updateNear();
+
   constructor(originLng: number, originLat: number) {
     this.origin = maplibregl.MercatorCoordinate.fromLngLat([
       originLng,
       originLat,
     ]);
     this.meter = this.origin.meterInMercatorCoordinateUnits();
+    this.model = new THREE.Matrix4()
+      .makeTranslation(this.origin.x, this.origin.y, this.origin.z)
+      .scale(new THREE.Vector3(this.meter, -this.meter, this.meter));
     this.scene.add(this.group);
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x6d7a5a, 1.1));
     const sun = new THREE.DirectionalLight(0xfff4e0, 1.9);
@@ -511,6 +683,19 @@ export class TreeLayer3D implements CustomLayerInterface {
     this.specs = specs;
     this.lite = !!opts?.lite;
     if (this.map) this.rebuild();
+  }
+
+  /** Ganti pohon terpilih tanpa membangun ulang geometri. */
+  setSelected(id: string | null) {
+    if (id === this.selectedId) return;
+    const prev = this.selectedId;
+    this.selectedId = id;
+    if (!this.map) return;
+    for (const tid of [prev, id]) {
+      const idx = tid != null ? this.indexById.get(tid) : undefined;
+      if (idx !== undefined) this.recolor(idx);
+    }
+    this.map.triggerRepaint();
   }
 
   /** Cari pohon di titik layar (px CSS relatif ke peta). */
@@ -530,12 +715,15 @@ export class TreeLayer3D implements CustomLayerInterface {
     let best: TreeSpec | null = null;
     let bestW = Infinity;
     for (const e of this.entries) {
-      const h = e.spec.heightM;
       const a = proj(e.x, e.y, 0);
+      // Tolak cepat pohon yang pangkalnya jauh dari kursor.
+      if (!a || Math.abs(a.x - pt.x) > 400 || Math.abs(a.y - pt.y) > 400)
+        continue;
+      const h = e.spec.heightM;
       const t = proj(e.x, e.y, h);
       const mid = proj(e.x, e.y, h * 0.65);
       const edge = proj(e.x + e.crownR, e.y, h * 0.65);
-      if (!a || !t || !mid || !edge) continue;
+      if (!t || !mid || !edge) continue;
       const rpx = Math.max(8, Math.hypot(edge.x - mid.x, edge.y - mid.y));
       // jarak titik ke ruas a-t
       const vx = t.x - a.x;
@@ -562,11 +750,14 @@ export class TreeLayer3D implements CustomLayerInterface {
       antialias: true,
     });
     this.renderer.autoClear = false;
+    map.on("moveend", this.onMoveEnd);
     if (this.specs.length) this.rebuild();
   }
 
   onRemove() {
-    this.clearGroup();
+    this.map?.off("moveend", this.onMoveEnd);
+    this.clearDetail();
+    this.clearInstanced();
     this.map = undefined;
     this.renderer = undefined;
   }
@@ -580,12 +771,9 @@ export class TreeLayer3D implements CustomLayerInterface {
           args?.modelViewProjectionMatrix;
     if (!raw) return;
     // Model: meter lokal (x timur, y utara, z atas) -> koordinat mercator.
-    const model = new THREE.Matrix4()
-      .makeTranslation(this.origin.x, this.origin.y, this.origin.z)
-      .scale(new THREE.Vector3(this.meter, -this.meter, this.meter));
     const proj = new THREE.Matrix4()
       .fromArray(Array.from(raw as ArrayLike<number>))
-      .multiply(model);
+      .multiply(this.model);
     this.camera.projectionMatrix.copy(proj);
     this.camera.projectionMatrixInverse.copy(proj).invert();
     this.lastProj.copy(proj);
@@ -593,40 +781,262 @@ export class TreeLayer3D implements CustomLayerInterface {
     this.renderer.render(this.scene, this.camera);
   }
 
-  private clearGroup() {
-    for (const child of [...this.group.children]) {
-      this.group.remove(child);
-      (child as THREE.Mesh).geometry?.dispose();
-    }
+  /* ------------------------------ internal ------------------------------ */
+
+  private get useInstancing() {
+    return this.entries.length > DETAIL_LIMIT;
   }
 
   private rebuild() {
-    this.clearGroup();
+    this.clearDetail();
+    this.clearInstanced();
+    this.nearKey = "";
+    this.nearSet = new Set();
+    this.indexById = new Map();
+    const counts = new Array(CROWN_VARIANTS).fill(0);
+    this.entries = this.specs.map((spec, i) => {
+      const m = maplibregl.MercatorCoordinate.fromLngLat([spec.lng, spec.lat]);
+      const seed = seedOf(spec.id);
+      const variant = seed % CROWN_VARIANTS;
+      this.indexById.set(spec.id, i);
+      return {
+        spec,
+        x: (m.x - this.origin.x) / this.meter,
+        y: -(m.y - this.origin.y) / this.meter,
+        crownR: crownRadiusOf(spec),
+        stemR: stemRadiusOf(spec),
+        variant,
+        slot: counts[variant]++,
+        rot: ((seed >>> 8) % 360) * (Math.PI / 180),
+      };
+    });
+
+    if (this.useInstancing) {
+      this.buildInstanced(counts);
+      this.updateNear();
+    } else {
+      this.buildDetail(this.entries.map((_, i) => i));
+    }
+    this.map?.triggerRepaint();
+  }
+
+  private buildInstanced(counts: number[]) {
+    const unit = unitGeometries();
+    const n = this.entries.length;
+    const trunk = new THREE.InstancedMesh(unit.trunk, this.barkMat, n);
+    const shadow = new THREE.InstancedMesh(unit.shadow, this.shadowMat, n);
+    const crowns = unit.crowns.map(
+      (g, v) => new THREE.InstancedMesh(g, this.leafMat, Math.max(1, counts[v]))
+    );
+    crowns.forEach((mesh, v) => (mesh.count = counts[v]));
+    for (const mesh of [shadow, trunk, ...crowns]) {
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    }
+    shadow.renderOrder = 0;
+    trunk.renderOrder = 1;
+    crowns.forEach((mesh) => (mesh.renderOrder = 2));
+    this.instanced = { trunk, crowns, shadow };
+    for (let i = 0; i < n; i++) this.placeInstance(i, true);
+    trunk.instanceColor!.needsUpdate = true;
+    crowns.forEach((mesh) => {
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    });
+    this.group.add(shadow, trunk, ...crowns);
+  }
+
+  private tmpMat = new THREE.Matrix4();
+  private tmpPos = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpScale = new THREE.Vector3();
+  private tmpColor = new THREE.Color();
+  private zAxis = new THREE.Vector3(0, 0, 1);
+  private zero = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  /** Tulis matriks + warna instance pohon i (atau sembunyikan). */
+  private placeInstance(i: number, visible: boolean) {
+    const inst = this.instanced;
+    if (!inst) return;
+    const e = this.entries[i];
+    const crown = inst.crowns[e.variant];
+    if (!visible) {
+      inst.trunk.setMatrixAt(i, this.zero);
+      inst.shadow.setMatrixAt(i, this.zero);
+      crown.setMatrixAt(e.slot, this.zero);
+    } else {
+      const H = e.spec.heightM;
+      this.tmpPos.set(e.x, e.y, 0);
+      this.tmpQuat.setFromAxisAngle(this.zAxis, e.rot);
+      this.tmpScale.set(e.stemR, e.stemR, H);
+      inst.trunk.setMatrixAt(
+        i,
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale)
+      );
+      const sr = e.crownR * 1.05;
+      this.tmpScale.set(sr, sr, 1);
+      inst.shadow.setMatrixAt(
+        i,
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale)
+      );
+      if (e.spec.bare) {
+        crown.setMatrixAt(e.slot, this.zero);
+      } else {
+        this.tmpScale.set(e.crownR, e.crownR, H);
+        crown.setMatrixAt(
+          e.slot,
+          this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale)
+        );
+      }
+    }
+    this.colorInstance(i);
+    inst.trunk.instanceMatrix.needsUpdate = true;
+    inst.shadow.instanceMatrix.needsUpdate = true;
+    crown.instanceMatrix.needsUpdate = true;
+  }
+
+  private colorInstance(i: number) {
+    const inst = this.instanced;
+    if (!inst) return;
+    const e = this.entries[i];
+    const colors = treeColors(e.spec, e.spec.id === this.selectedId);
+    inst.trunk.setColorAt(i, this.tmpColor.setRGB(...colors.bark));
+    inst.crowns[e.variant].setColorAt(
+      e.slot,
+      this.tmpColor.setRGB(...colors.leaf)
+    );
+    inst.trunk.instanceColor!.needsUpdate = true;
+    inst.crowns[e.variant].instanceColor!.needsUpdate = true;
+  }
+
+  /**
+   * Pada zoom dekat, bangun pohon detail untuk pohon terdekat dari pusat
+   * pandangan dan sembunyikan instance sederhananya.
+   */
+  private updateNear() {
+    if (!this.map || !this.instanced) return;
+    let indices: number[] = [];
+    if (this.map.getZoom() >= NEAR_ZOOM) {
+      const b = this.map.getBounds();
+      const c = this.map.getCenter();
+      const cm = maplibregl.MercatorCoordinate.fromLngLat(c);
+      const cx = (cm.x - this.origin.x) / this.meter;
+      const cy = -(cm.y - this.origin.y) / this.meter;
+      const candidates: { i: number; d: number }[] = [];
+      for (let i = 0; i < this.entries.length; i++) {
+        const s = this.entries[i].spec;
+        if (!b.contains([s.lng, s.lat])) continue;
+        const e = this.entries[i];
+        candidates.push({ i, d: (e.x - cx) ** 2 + (e.y - cy) ** 2 });
+      }
+      candidates.sort((p, q) => p.d - q.d);
+      indices = candidates.slice(0, NEAR_MAX).map((p) => p.i);
+      indices.sort((p, q) => p - q);
+    }
+    const key = indices.join(",");
+    if (key === this.nearKey) return;
+    this.nearKey = key;
+
+    const next = new Set(indices);
+    for (const i of this.nearSet) if (!next.has(i)) this.placeInstance(i, true);
+    for (const i of next) if (!this.nearSet.has(i)) this.placeInstance(i, false);
+    this.nearSet = next;
+    this.clearDetail();
+    if (indices.length) this.buildDetail(indices);
+    this.map.triggerRepaint();
+  }
+
+  private buildDetail(indices: number[]) {
     const bark = new Buf();
     const leaf = new Buf();
     const shadow = new Buf();
-    this.entries = [];
-    for (const spec of this.specs) {
-      const m = maplibregl.MercatorCoordinate.fromLngLat([spec.lng, spec.lat]);
-      const x = (m.x - this.origin.x) / this.meter;
-      const y = -(m.y - this.origin.y) / this.meter;
-      const crownR = buildTree(bark, leaf, shadow, spec, x, y, this.lite);
-      this.entries.push({ spec, x, y, crownR });
+    const ranges = new Map<number, Range>();
+    for (const i of indices) {
+      const e = this.entries[i];
+      const b0 = bark.vertexCount;
+      const l0 = leaf.vertexCount;
+      buildTree(
+        bark,
+        leaf,
+        shadow,
+        e.spec,
+        e.x,
+        e.y,
+        // Pada inventaris besar, pohon detail di sekitar pandangan selalu
+        // memakai geometri ringan agar menggeser peta tetap lancar.
+        this.lite || this.useInstancing,
+        e.spec.id === this.selectedId
+      );
+      ranges.set(i, { b0, b1: bark.vertexCount, l0, l1: leaf.vertexCount });
     }
     const make = (buf: Buf, mat: THREE.Material, order: number) => {
-      if (!buf.pos.length) return;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(buf.pos, 3));
-      g.setAttribute("color", new THREE.Float32BufferAttribute(buf.col, 3));
-      g.computeVertexNormals();
+      if (!buf.pos.length) return undefined;
+      const g = shadedGeometry(buf);
       const mesh = new THREE.Mesh(g, mat);
       mesh.frustumCulled = false;
       mesh.renderOrder = order;
       this.group.add(mesh);
+      return mesh;
     };
-    make(shadow, this.shadowMat, 0);
-    make(bark, this.barkMat, 1);
-    make(leaf, this.leafMat, 2);
-    this.map?.triggerRepaint();
+    this.detail = {
+      shadow: make(shadow, this.shadowMat, 0),
+      bark: make(bark, this.barkMat, 1),
+      leaf: make(leaf, this.leafMat, 2),
+      barkShade: new Float32Array(bark.shade),
+      leafShade: new Float32Array(leaf.shade),
+      ranges,
+    };
+  }
+
+  /** Perbarui warna satu pohon (instance dan/atau geometri detail). */
+  private recolor(i: number) {
+    const e = this.entries[i];
+    if (!e) return;
+    if (this.instanced) this.colorInstance(i);
+    const d = this.detail;
+    const r = d?.ranges.get(i);
+    if (!d || !r) return;
+    const colors = treeColors(e.spec, e.spec.id === this.selectedId);
+    const paint = (
+      mesh: THREE.Mesh | undefined,
+      shade: Float32Array,
+      from: number,
+      to: number,
+      base: RGB
+    ) => {
+      if (!mesh || to <= from) return;
+      const attr = mesh.geometry.getAttribute("color") as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let v = from; v < to; v++) {
+        const k = shade[v];
+        arr[v * 3] = Math.min(1, base[0] * k);
+        arr[v * 3 + 1] = Math.min(1, base[1] * k);
+        arr[v * 3 + 2] = Math.min(1, base[2] * k);
+      }
+      attr.needsUpdate = true;
+    };
+    paint(d.bark, d.barkShade, r.b0, r.b1, colors.bark);
+    paint(d.leaf, d.leafShade, r.l0, r.l1, colors.leaf);
+  }
+
+  private clearDetail() {
+    const d = this.detail;
+    if (!d) return;
+    for (const mesh of [d.bark, d.leaf, d.shadow]) {
+      if (!mesh) continue;
+      this.group.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    this.detail = undefined;
+  }
+
+  private clearInstanced() {
+    const inst = this.instanced;
+    if (!inst) return;
+    // Geometri satuan dipakai bersama; hanya buffer instance yang dilepas.
+    for (const mesh of [inst.trunk, inst.shadow, ...inst.crowns]) {
+      this.group.remove(mesh);
+      mesh.dispose();
+    }
+    this.instanced = undefined;
   }
 }

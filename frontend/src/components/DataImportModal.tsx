@@ -150,6 +150,72 @@ const CONDITION_ALIASES: Record<string, string> = {
   dead: "dead",
 };
 
+/**
+ * Inventaris hasil segmentasi LiDAR (mis. nyamplung_pohon_semua.csv):
+ * satu baris per pohon dengan puluhan kolom turunan point cloud. Hanya kolom
+ * yang dipakai platform yang diambil; sisanya diabaikan.
+ */
+const LIDAR_SIGNATURE_KEYS = ["dbh_method", "tile_id", "crown_radius_p90_m", "n_assigned_points"];
+
+const LIDAR_HEADER_ALIASES: Record<string, string> = {
+  // Tinggi pohon = tinggi puncak di atas tanah (height above ground)
+  z_hag: "height_m",
+  // Kode grid sampel lapangan (K1A, K2B, ...) bila pohon masuk plot sampel
+  sample_id_grid: "plot",
+  // Metode estimasi DBH dari point cloud -> measurement_method
+  dbh_method: "__dbh_method__",
+};
+
+/** Kolom yang dikenali backend (lihat CSV_HEADER_ALIASES & CARBON_METRIC_ALIASES di core.py). */
+const BACKEND_COLUMNS = new Set([
+  "tag",
+  "kode",
+  "species",
+  "plot",
+  "plot_id",
+  "longitude",
+  "latitude",
+  "dbh_cm",
+  "height_m",
+  "condition",
+  "status",
+  "notes",
+  "observed_at",
+  "tanggal",
+  "date",
+  "tanggal_survei",
+  "location_source",
+  "position_accuracy_m",
+  "akurasi_m",
+  "measurement_method",
+  "metode",
+  "missing_reason",
+  "alasan_kosong",
+  "id",
+  "index",
+  "carbon_kg",
+  "carbon",
+  "karbon",
+  "stok_karbon",
+  "carbon_stock",
+  "carbon_stock_kg",
+  "biomassa",
+  "biomassa_kg",
+  "agb",
+  "agb_kg",
+  "co2e",
+  "co2e_kg",
+  "wood_density",
+  "kerapatan_kayu",
+]);
+
+const INTERNAL_COLUMNS = new Set([
+  "__keliling_cm__",
+  "__keliling_m__",
+  "__height_cm__",
+  "__dbh_method__",
+]);
+
 const NUMERIC_COLUMNS = new Set([
   "dbh_cm",
   "__keliling_cm__",
@@ -575,7 +641,7 @@ function parseLocalizedNumber(raw: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-async function normalizeSpreadsheetFile(
+export async function normalizeSpreadsheetFile(
   file: File,
   site: Site
 ): Promise<{ file: File; notes: string[]; table?: CsvTable }> {
@@ -641,18 +707,52 @@ async function normalizeSpreadsheetFile(
     (k) => HEADER_ALIASES[k] === "species"
   );
 
+  const keySet = new Set(normalizedKeys);
+  const isLidarInventory =
+    keySet.has("z_hag") && LIDAR_SIGNATURE_KEYS.some((k) => keySet.has(k));
+  // pos_x/pos_y = posisi pangkal batang (atau puncak tajuk bila batang tidak
+  // terdeteksi); x/y = puncak tajuk. Posisi pohon di peta memakai pangkal batang.
+  const useStemPosition =
+    isLidarInventory && keySet.has("pos_x") && keySet.has("pos_y");
+  const lidarAliases: Record<string, string> = isLidarInventory
+    ? {
+        ...LIDAR_HEADER_ALIASES,
+        ...(useStemPosition
+          ? { pos_x: "longitude", pos_y: "latitude", x: "", y: "" }
+          : {}),
+      }
+    : {};
+
+  const ignoredColumns: string[] = [];
   const mappedHeaders = normalizedKeys.map((key) => {
     if (!key) return "";
-    if (key === "pohon" || key === "nama_pohon") {
-      return hasExplicitTag && !hasExplicitSpecies ? "species" : "tag";
+    let mapped: string;
+    if (key in lidarAliases) {
+      mapped = lidarAliases[key];
+    } else if (key === "pohon" || key === "nama_pohon") {
+      mapped = hasExplicitTag && !hasExplicitSpecies ? "species" : "tag";
+    } else {
+      mapped = HEADER_ALIASES[key] || key;
     }
-    return HEADER_ALIASES[key] || key;
+    // Kolom yang tidak dikenali backend akan membuat setiap baris ditolak,
+    // jadi dibuang di sini dan dilaporkan sebagai kolom yang diabaikan.
+    if (!mapped || (!BACKEND_COLUMNS.has(mapped) && !INTERNAL_COLUMNS.has(mapped))) {
+      ignoredColumns.push(key);
+      return "";
+    }
+    return mapped;
   });
+
+  if (isLidarInventory) {
+    notes.push("inventaris LiDAR terdeteksi");
+  }
 
   normalizedKeys.forEach((rawKey, idx) => {
     const mapped = mappedHeaders[idx];
     if (!rawKey || !mapped) return;
-    if (mapped === "__keliling_cm__") {
+    if (mapped === "__dbh_method__") {
+      notes.push(`${rawKey} → measurement_method`);
+    } else if (mapped === "__keliling_cm__") {
       notes.push(`${rawKey} → DBH = K / 3,14 (cm)`);
     } else if (mapped === "__keliling_m__") {
       notes.push(`${rawKey} → DBH = (K × 100) / 3,14 (cm)`);
@@ -680,9 +780,25 @@ async function normalizeSpreadsheetFile(
       if (!hasHeightM && !outputHeaders.includes("height_m")) {
         outputHeaders.push("height_m");
       }
+    } else if (h === "__dbh_method__") {
+      // ditangani di bawah sebagai measurement_method
     } else if (!outputHeaders.includes(h)) {
       outputHeaders.push(h);
     }
+  }
+  if (isLidarInventory) {
+    for (const h of ["location_source", "measurement_method"]) {
+      if (!outputHeaders.includes(h)) outputHeaders.push(h);
+    }
+  }
+
+  if (ignoredColumns.length > 0) {
+    const sample = ignoredColumns.slice(0, 4).join(", ");
+    notes.push(
+      `${ignoredColumns.length} kolom lain diabaikan (${sample}${
+        ignoredColumns.length > 4 ? ", …" : ""
+      })`
+    );
   }
 
   // Tentukan Zona UTM otomatis dari lokasi situs (default Zona 49S / Yogyakarta)
@@ -755,6 +871,22 @@ async function normalizeSpreadsheetFile(
       }
       delete record["__height_cm__"];
     }
+
+    if (isLidarInventory) {
+      // Nilai LiDAR berpresisi floating point penuh; bulatkan ke 2 desimal.
+      for (const col of ["dbh_cm", "height_m"]) {
+        const num = parseLocalizedNumber(record[col] || "");
+        if (num !== null) record[col] = String(Number(num.toFixed(2)));
+      }
+      const method = (record["__dbh_method__"] || "").trim();
+      if (!(record["location_source"] || "").trim()) {
+        record["location_source"] = "lidar";
+      }
+      if (!(record["measurement_method"] || "").trim()) {
+        record["measurement_method"] = method ? `lidar_${method}` : "lidar";
+      }
+    }
+    delete record["__dbh_method__"];
 
     records.push(record);
   }
@@ -2119,7 +2251,7 @@ export default function DataImportModal({
                     hint={
                       csvFile
                         ? "Klik atau seret untuk mengganti berkas"
-                        : "Excel (.xlsx), CSV, atau GeoJSON. Konversi UTM, keliling, dan tag duplikat berjalan otomatis."
+                        : "Excel (.xlsx), CSV (termasuk inventaris pohon LiDAR), atau GeoJSON. Konversi UTM, keliling, dan tag duplikat berjalan otomatis."
                     }
                     filled={Boolean(csvFile)}
                     dragging={dragActive}

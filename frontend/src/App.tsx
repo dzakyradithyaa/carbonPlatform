@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from "react";
 import { Leaf, Check, X, Trees, ArrowUpRight } from "lucide-react";
 import { api, post, query, ApiError } from "./api";
 import type { Bootstrap, Tree, Scan } from "./types";
@@ -202,43 +202,62 @@ export default function App() {
     }
   }
 
-  const visible = trees.filter(
-    (t) =>
-      (!search ||
-        `${t.tag} ${t.species} ${t.id}`
-          .toLowerCase()
-          .includes(search.toLowerCase())) &&
-      (!condition || (t.condition || "unknown") === condition) &&
-      (!plot || t.plot === plot) &&
-      (!reviewStatus ||
-        (t.observation?.status || "missing") === reviewStatus) &&
-      (!areaIds || areaIds.includes(t.id)) &&
-      (page !== "review" ||
-        !t.observation ||
-        t.observation.status !== "approved")
-  );
+  // Data turunan di-memo supaya referensinya stabil: peta membangun ulang
+  // ribuan pohon setiap kali `visible` atau `carbonValues` berganti objek.
+  const visible = useMemo(() => {
+    const q = search.toLowerCase();
+    const areaSet = areaIds ? new Set(areaIds) : null;
+    const filtered = trees.filter(
+      (t) =>
+        (!q || `${t.tag} ${t.species} ${t.id}`.toLowerCase().includes(q)) &&
+        (!condition || (t.condition || "unknown") === condition) &&
+        (!plot || t.plot === plot) &&
+        (!reviewStatus ||
+          (t.observation?.status || "missing") === reviewStatus) &&
+        (!areaSet || areaSet.has(t.id)) &&
+        (page !== "review" ||
+          !t.observation ||
+          t.observation.status !== "approved")
+    );
+    return filtered.length === trees.length ? trees : filtered;
+  }, [trees, search, condition, plot, reviewStatus, areaIds, page]);
 
-  const selectedTree = trees.find((t) => t.id === selectedId),
-    reviewCount = trees.filter(
-      (t) => !t.observation || t.observation.status !== "approved"
-    ).length,
-    approvedCount = trees.filter(
-      (t) => t.observation?.status === "approved"
-    ).length,
-    observedCount = trees.filter((t) => t.observation).length;
+  const selectedTree = useMemo(
+    () => trees.find((t) => t.id === selectedId),
+    [trees, selectedId]
+  );
+  const { reviewCount, approvedCount, observedCount } = useMemo(() => {
+    let review = 0,
+      approved = 0,
+      observed = 0;
+    for (const t of trees) {
+      if (t.observation) observed++;
+      if (t.observation?.status === "approved") approved++;
+      else review++;
+    }
+    return {
+      reviewCount: review,
+      approvedCount: approved,
+      observedCount: observed,
+    };
+  }, [trees]);
 
   // Karbon per pohon untuk peta, tabel, dan petak plot.
   // Hasil hitung otomatis (belum disetujui) ikut ditampilkan; kalau sebuah pohon
   // punya estimasi yang sudah disetujui, nilai itulah yang dipakai.
-  const carbonValues = Object.fromEntries(
-    [...estimates]
-      .reverse()
-      .filter((e) => !e.stale && e.carbon_kg != null)
-      .sort(
-        (a, b) =>
-          Number(a.status === "approved") - Number(b.status === "approved")
-      )
-      .map((e) => [e.tree_id, e.carbon_kg])
+  const carbonValues = useMemo(
+    () =>
+      Object.fromEntries(
+        [...estimates]
+          .reverse()
+          .filter((e) => !e.stale && e.carbon_kg != null)
+          .sort(
+            (a, b) =>
+              Number(a.status === "approved") - Number(b.status === "approved")
+          )
+          .map((e) => [e.tree_id, e.carbon_kg])
+      ) as Record<string, number>,
+    [estimates]
   );
 
   if (loading)
