@@ -23,10 +23,10 @@ PRIME SteP brings spatial inventory data, dated field measurements, point-cloud 
 The repository upload contained Markdown files but no actual application screenshots. The image references below are prepared for four genuine UI captures; add the corresponding PNG files to `docs/assets/screenshots/`. Do not replace these with illustrative or generated mockups, because the images should document the running application.
 
 <div align="center">
-  <img src="docs/assets/screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" width="48%" />
-  <img src="docs/assets/screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" width="48%" />
-  <img src="docs/assets/screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate review" width="48%" />
-  <img src="docs/assets/screenshots/mobile-view.png" alt="Survey and field-data workspace" width="48%" />
+  <img src="screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" width="48%" />
+  <img src="screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" width="48%" />
+  <img src="screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate page" width="48%" />
+  <img src="screenshots/mobile-view.png" alt="Mobile View" width="48%" />
 </div>
 
 **Recommended captures:** the tree inventory map, LiDAR 3D viewer with its class legend, carbon estimate/review page, and survey/field-data page. Capture the application at a consistent desktop viewport, hide personal or sensitive information, and use representative data whose synthetic or field status is clear.
