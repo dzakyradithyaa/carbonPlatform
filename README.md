@@ -39,7 +39,7 @@ The repository upload contained Markdown files but no actual application screens
       <br /><sub><strong>03 · Carbon analysis</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="screenshots/moible-view.png" alt="Survey and field-data workspace in mobile view" height="250" />
+      <img src="screenshots/mobile-view.png" alt="Survey and field-data workspace in mobile view" height="250" />
       <br /><sub><strong>04 · Mobile view</strong></sub>
     </td>
   </tr>
