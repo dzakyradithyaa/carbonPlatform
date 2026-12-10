@@ -20,14 +20,30 @@ PRIME SteP brings spatial inventory data, dated field measurements, point-cloud 
 
 ## Application screenshots
 
-The repository upload contained Markdown files but no actual application screenshots. The image references below are prepared for four genuine UI captures; add the corresponding PNG files to `docs/assets/screenshots/`. Do not replace these with illustrative or generated mockups, because the images should document the running application.
+The repository upload contained Markdown files but no actual application screenshots. The image references below are prepared for four genuine UI captures; add the corresponding PNG files to `screenshots/`. Do not replace these with illustrative or generated mockups, because the images should document the running application.
 
-<div align="center">
-  <img src="screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" width="48%" />
-  <img src="screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" width="48%" />
-  <img src="screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate page" width="48%" />
-  <img src="screenshots/mobile-view.png" alt="Mobile View" width="48%" />
-</div>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <br /><sub><strong>01 · Tree inventory</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <br /><sub><strong>02 · LiDAR 3D inspection</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate page" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <br /><sub><strong>03 · Carbon analysis</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="screenshots/mobile-view.png" alt="Survey and field-data workspace in mobile view" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <br /><sub><strong>04 · Mobile view</strong></sub>
+    </td>
+  </tr>
+</table>
 
 **Recommended captures:** the tree inventory map, LiDAR 3D viewer with its class legend, carbon estimate/review page, and survey/field-data page. Capture the application at a consistent desktop viewport, hide personal or sensitive information, and use representative data whose synthetic or field status is clear.
 
