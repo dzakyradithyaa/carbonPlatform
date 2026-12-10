@@ -25,21 +25,21 @@ The repository upload contained Markdown files but no actual application screens
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <img src="screenshots/01-tree-inventory.png" alt="Tree inventory map and plot context" height="250" />
       <br /><sub><strong>01 · Tree inventory</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <img src="screenshots/02-lidar-3d.png" alt="LiDAR 3D point-cloud inspection" height="250" />
       <br /><sub><strong>02 · LiDAR 3D inspection</strong></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate page" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <img src="screenshots/03-carbon-analysis.png" alt="Carbon analysis and estimate page" height="250" />
       <br /><sub><strong>03 · Carbon analysis</strong></sub>
     </td>
     <td align="center" width="50%">
-      <img src="screenshots/mobile-view.png" alt="Survey and field-data workspace in mobile view" width="100%" height="250" style="height:250px; width:100%; object-fit:contain;" />
+      <img src="screenshots/moible-view.png" alt="Survey and field-data workspace in mobile view" height="250" />
       <br /><sub><strong>04 · Mobile view</strong></sub>
     </td>
   </tr>
