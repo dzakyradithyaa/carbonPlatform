@@ -1,34 +1,112 @@
-# LiDAR inspection improvements
+# LiDAR 3D inspection
 
-## Using the viewer
+This document describes the current point-cloud inspection workflow, its data-handling boundaries, and the verification evidence recorded for the application.
 
-Open **LiDAR 3D** and choose the desired site and survey in the header. The original Nyamplung demonstration site and its scans remain separate from the imported Crop LAZ site.
+## 1. Select a scan
 
-- **Adaptive detail** is enabled by default. Zoom or pan, then pause briefly: the viewer requests a denser bounded sample of the visible footprint using the existing spatial index. It keeps the camera position and source-point annotation references. Switching it off retains the chosen inspection region without automatic refinements.
-- **Select area** lets you drag a rectangle anywhere on the scan, without a registered tree. **Top** offers the clearest footprint. Selection is a conservative XY bounding region retaining the complete vertical range, not a tree segmentation. Escape cancels.
-- **Zoom + / Zoom −** and **Inspect view** offer a keyboard-accessible alternative to rectangle dragging.
-- **Overview** (or Home while the canvas has focus) restores the whole scan and clears regional focus. Class filters remain as selected; use **All classes** to restore them too.
-- **Classes & legend** provides fixed categorical colors, per-class visibility, Ground only and Vegetation only presets. Filters operate before sampling, so selected classes are not limited to those visible in the initial overview. Missing/invalid class values appear gray in classification mode and are included only in All classes. An unmapped class retains its original code and a deterministic color.
+Open **LiDAR 3D**, then choose the site and survey in the page header. The original Nyamplung demonstration site and its scans are separate from the imported Crop LAZ site. Confirm the selected site and survey before interpreting the visible point cloud or its linked inventory records.
 
-The point budget still bounds display memory. The original source and complete normalized analysis remain unchanged. Visible-area refinement is conservative spatial sampling, not a full screen-space octree renderer. Wide or oblique views that still span most of the scan continue to use the overview sample.
+The viewer supports CSV, LAS, and LAZ scan sources. Original source bytes are retained separately from normalized analysis coordinates and spatial-index assets. A scan in a local coordinate frame can be inspected locally, but must not be treated as geographically registered until a registration with appropriate evidence has been recorded.
 
-## Unknown acquisition dates
+## 2. Navigate and refine detail
 
-In **Survei & data**, an inspection survey can explicitly have an unknown acquisition date. Editing it never substitutes today's date. The API accepts omitted/null/blank dates for new drafts, and null/blank on an explicit date patch; existing storage represents unknown dates as an empty string. An omitted date in a patch preserves the current value.
+### Adaptive detail
 
-Approval requires a valid acquisition date. To withdraw a date from an approved survey, first or simultaneously move it back to draft. Temporal comparisons continue to reject missing dates. The application cannot independently verify a supplied date; check field logs rather than substituting upload/file-creation dates.
+Adaptive detail is enabled by default. Zoom or pan, then pause briefly. The viewer requests a denser bounded sample for the visible footprint using the prepared spatial index. Refinement preserves the camera position and source-point annotation references. Turning adaptive detail off keeps the selected inspection region without triggering automatic refinements.
 
-## Preview cache
+This is conservative visible-region sampling, not a full screen-space octree renderer. Wide or oblique views that still cover most of the scan may continue to use the overview sample.
 
-Filtered preview selections cache only counts and budget-sized immutable source-ID arrays: at most 8 entries / 32 MiB, expiring after 60 seconds. Pages and color changes reuse this selection. Source identity, file modification metadata, registration, region, classes, budget and index identity separate cache entries. Every request still performs authentication and site access checks. No complete-source membership arrays, coordinates or authorization results are cached.
+### Select area
 
-## Verification
+**Select area** allows a rectangular region to be drawn anywhere on the scan, even when no tree has been registered. **Top** provides the clearest footprint for this operation. The selection is a conservative XY bounding region that retains the complete vertical range; it is not an automated tree segmentation or crown delineation. Press **Escape** to cancel.
 
-- Backend: `cd app/backend` then `.venv/Scripts/python.exe -m pytest -q`. Integration fixtures use disposable PostGIS schemas and temporary assets, not production records.
-- Frontend: `cd app/frontend` then `npm test` and `npm run build`.
-- Browser: `npm run test:e2e`. Uses an isolated Chromium context, local Vite port 5188 and mocked APIs. Checks camera refinement without reset loops, free selection/cancellation, filtering, overview recovery and keyboard inspection. Install the matching browser with `npx playwright install chromium` if it is not already present.
-- Optional live acceptance: `node scripts/verify-lidar-live.mjs` checks the local app on port 8000 using the existing public demo account. It reads the imported real scan and original demo scans, checks stable ground colors and completed zoom refinement, verifies the expanded legend does not clip controls, and captures screenshots under `outputs/lidar-overview/`. It does not edit scan/survey records.
+### Camera controls
 
-Verified on 2026-09-27: 31 backend tests, 10 frontend tests and 3 browser tests passed; the production build passed. Live checks confirmed the 39,116,261-point real scan, both 56,320-point demo scans, unknown acquisition date, stable classification colors, regional requests and no browser page errors. Original and normalized assets for all three scans matched their stored SHA-256 checksums. The previous frontend build is archived under `app/backups/frontend-before-lidar-inspection-20260927-124734.zip`.
+- **Zoom + / Zoom −** and **Inspect view** provide a keyboard-accessible alternative to rectangle selection.
+- **Overview**, or **Home** while the canvas has focus, restores the complete scan view and clears regional focus.
+- Overview recovery does not reset class filters. Use **All classes** when every class should be visible again.
 
-Terrain normalization, canopy-height products, automated crown segmentation and COPC conversion are not part of this first batch.
+## 3. Classification and legend
+
+**Classes & legend** provides fixed categorical colors, per-class visibility, and the **Ground only** and **Vegetation only** presets. Filtering is applied to the complete source or selected spatial region before point sampling. Therefore, class selection is not restricted to the points present in the initial overview sample.
+
+Missing or invalid class values are shown in gray in classification mode and are included only when **All classes** is selected. An observed but unmapped class retains its original numeric code and receives a deterministic color. Class colors remain stable across pages, regions, and point budgets.
+
+## 4. Point budgets, source preservation, and scale
+
+The browser does not attempt to render every point in a large LAS/LAZ source simultaneously. The point budget bounds the preview response and display memory. The original source and complete normalized analysis remain unchanged by preview sampling, class filtering, or regional refinement.
+
+The application uses a disk-backed octree of original point IDs for spatial preparation and refinement. It uses Three.js with the application's own index; it is not a Potree-format or COPC importer. Terrain normalization, canopy-height products, automated crown segmentation, and COPC conversion are outside the scope of the documented implementation batch.
+
+### Recorded large-scan evidence
+
+The live verification dated **27 September 2026** exercised:
+
+- one imported real scan containing **39,116,261 points**;
+- two demonstration scans containing **56,320 points each**;
+- completed zoom refinement and regional requests;
+- stable classification colors and expanded legend layout;
+- no browser page errors during that targeted live check; and
+- matching SHA-256 checksums for the original and normalized assets of all three scans.
+
+This evidence demonstrates that the tested 39.1-million-point scan was handled by the recorded workflow. It is not a guarantee for every LAS/LAZ encoding, every hardware configuration, or a 90-million-point production dataset. A 90-million-point target still requires a representative end-to-end load and performance test on the intended server and workstation.
+
+## 5. Acquisition dates
+
+In **Survei & data**, an inspection survey may explicitly have an unknown acquisition date. Editing such a survey does not substitute the current date. For new drafts, the API accepts an omitted, null, or blank date. An explicit date patch may also set the value to null/blank; existing storage represents an unknown date as an empty string. An omitted date in a patch preserves the existing value.
+
+Approval requires a valid acquisition date. To remove a date from an approved survey, first move the survey back to draft or perform both changes together where the workflow permits. Temporal comparisons continue to reject missing dates. The application cannot independently verify a user-supplied acquisition date; consult field logs rather than using upload time or file-creation time as a substitute.
+
+## 6. Preview selection cache
+
+Filtered preview selections cache only counts and budget-sized immutable source-ID arrays. The recorded cache policy is:
+
+- maximum 8 entries and 32 MiB;
+- expiry after 60 seconds;
+- pages and color changes may reuse a cached selection; and
+- source identity, file modification metadata, registration, region, classes, budget, and index identity distinguish cache entries.
+
+Every request still performs authentication and site-access checks. Complete-source membership arrays, coordinates, and authorization results are not cached.
+
+## 7. Verification commands
+
+Run commands from the application directories:
+
+```powershell
+# Backend tests
+cd backend
+.venv\Scripts\python.exe -m pytest -q
+
+# Frontend tests and production build
+cd frontend
+npm test
+npm run build
+
+# LiDAR browser tests
+npm run test:e2e
+```
+
+The browser suite uses an isolated Chromium context, local Vite port `5188`, and mocked APIs. It checks camera refinement without reset loops, free selection and cancellation, class filtering, overview recovery, and keyboard inspection. Install the matching browser if needed:
+
+```powershell
+npx playwright install chromium
+```
+
+Optional live acceptance, when the local app is running on port `8000`:
+
+```powershell
+node scripts/verify-lidar-live.mjs
+```
+
+The live script uses the existing public demo account, reads the imported real scan and original demo scans, checks ground colors and completed zoom refinement, verifies that the expanded legend does not clip controls, and captures screenshots under `outputs/lidar-overview/`. It does not edit scan or survey records.
+
+## 8. Known limitations and interpretation
+
+- The point preview budget is a rendering constraint, not the total number of points retained in the source.
+- Spatial selection is a conservative bounding-region query, not semantic tree segmentation.
+- A proximity candidate is not a confirmed tree link; review and versioned evidence are required.
+- A local scan does not acquire map coordinates without a supported registration.
+- The 39,116,261-point live check does not establish a p95 latency guarantee or 90-million-point acceptance.
+- Browser results are limited to the documented LiDAR tests; they do not establish general mobile, accessibility, or full-application acceptance.
+
+For API route details, see [API extensions](API-EXTENSIONS.md). For the broader project verification record, see [Verification](VERIFICATION.md).
