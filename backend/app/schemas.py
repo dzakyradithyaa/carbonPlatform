@@ -8,6 +8,10 @@ from shapely.geometry import shape
 Condition = Literal["alive", "damaged", "dead", "not_observed", "unknown"]
 Role = Literal["viewer", "surveyor", "researcher", "admin"]
 
+# Maximum number of IDs/records accepted in one batch request. PostgreSQL caps a
+# single query at 65,535 bind parameters, so keep this comfortably below that.
+MAX_BATCH_ITEMS = 50_000
+
 
 def validate_geometry(value):
     if value is None:
@@ -156,7 +160,7 @@ class ReviewInput(Input):
 class BatchReviewInput(Input):
     site_id: str
     survey_id: str
-    observation_ids: list[str] = Field(min_length=1, max_length=10000)
+    observation_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     plot_code: str | None = Field(default=None, min_length=1, max_length=80)
     reason: str = Field(default="Disetujui melalui validasi kelompok plot.", min_length=3, max_length=2000)
 

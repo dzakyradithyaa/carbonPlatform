@@ -13,7 +13,7 @@ export function EstimateImportModal({site,survey,models,onClose,onSaved}:{site:S
     try {
       if(file.size>20*1024*1024) throw new Error('Berkas harus lebih kecil dari 20 MB.')
       const parsed=JSON.parse(await file.text()), rows=Array.isArray(parsed)?parsed:parsed.records
-      if(!Array.isArray(rows)||!rows.length||rows.length>10000) throw new Error('Berkas harus berisi 1–10.000 hasil dalam array JSON atau objek records.')
+      if(!Array.isArray(rows)||!rows.length||rows.length>50000) throw new Error('Berkas harus berisi 1–50.000 hasil dalam array JSON atau objek records.')
       const seen=new Set<string>()
       rows.forEach((r:any,i:number)=>{
         if(!r||typeof r.tree_id!=='string'||typeof r.observation_id!=='string') throw new Error(`Baris ${i+1}: tree_id dan observation_id wajib diisi.`)

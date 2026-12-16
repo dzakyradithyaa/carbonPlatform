@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .auth import current_user, ensure_site_access, require_reviewer
 from .db import get_db
+from .schemas import MAX_BATCH_ITEMS
 from .models import AuditEvent, Observation, Site, Survey, Tree, User
 from .carbon_models import CarbonBaseline, CarbonEstimate, CarbonModel, CarbonReport, CarbonRun
 from .carbon_service import (active_approved, calculate, columns, compare, condition_estimate, create_baseline,
@@ -66,7 +67,7 @@ class ReviewInput(Input):
 class BatchEstimateReviewInput(Input):
     site_id: str
     survey_id: str
-    estimate_ids: list[str] = Field(min_length=1, max_length=10000)
+    estimate_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     reason: str = Field(default="Disetujui secara massal.", min_length=3, max_length=2000)
 
     @field_validator("estimate_ids")
@@ -82,7 +83,7 @@ class BatchEstimateReviewInput(Input):
 class BatchEstimateDeleteInput(Input):
     site_id: str
     survey_id: str
-    estimate_ids: list[str] = Field(min_length=1, max_length=10000)
+    estimate_ids: list[str] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
     reason: str = Field(default="Menghapus hasil perhitungan karbon duplikat.", min_length=3, max_length=2000)
 
     @field_validator("estimate_ids")
@@ -128,7 +129,7 @@ class ImportInput(Input):
     survey_id: str
     model_id: str
     idempotency_key: str = Field(min_length=3, max_length=200)
-    records: list[ImportRecord] = Field(min_length=1, max_length=10000)
+    records: list[ImportRecord] = Field(min_length=1, max_length=MAX_BATCH_ITEMS)
 
 
 class BaselineInput(Input):
@@ -145,7 +146,7 @@ class ReportInput(Input):
     name: str = Field(min_length=3, max_length=150)
     temporal_correlation: float | None = Field(default=None, ge=-1, le=1)
     assume_tree_independence: bool = False
-    selected_tree_ids: list[str] | None = Field(default=None, max_length=10000)
+    selected_tree_ids: list[str] | None = Field(default=None, max_length=MAX_BATCH_ITEMS)
     area: dict | None = None
 
     @field_validator("area")
@@ -188,7 +189,7 @@ class ComparisonInput(Input):
     survey_id: str
     temporal_correlation: float | None = Field(default=None, ge=-1, le=1)
     assume_tree_independence: bool = False
-    selected_tree_ids: list[str] | None = Field(default=None, max_length=10000)
+    selected_tree_ids: list[str] | None = Field(default=None, max_length=MAX_BATCH_ITEMS)
 
 
 def _get(db, model, record_id):
