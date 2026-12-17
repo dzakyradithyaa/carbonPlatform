@@ -433,7 +433,9 @@ export default function CarbonPage({
         estimate.observation_revision,
         estimate.model_id,
         estimate.pool,
-        estimate.provenance?.historical_conditioning ? "conditioned" : "measured",
+        estimate.provenance?.historical_conditioning
+          ? "conditioned"
+          : "measured",
       ].join("|");
       groups.set(key, [...(groups.get(key) || []), estimate]);
     }
@@ -730,6 +732,105 @@ export default function CarbonPage({
 
   const tonnes = (value: number | null | undefined) =>
     value == null ? null : value / 1000;
+
+  // Syarat tahap 05 dan laporan satu survei (tanpa pembanding).
+  const baselineDate = String(
+    baselines.find((item) => item.id === baselineId)?.snapshot?.survey
+      ?.acquired_at || ""
+  ).slice(0, 10);
+  const surveyDate = String(survey?.acquired_at || "").slice(0, 10);
+  const comparisonChecks = [
+    {
+      ok: Boolean(baselineId),
+      text: "Baseline sudah dibuat dari survei pertama (periode awal) dan dipilih.",
+    },
+    {
+      ok: Boolean(baselineDate && surveyDate && surveyDate > baselineDate),
+      text: `Survei pembanding bertanggal setelah baseline (baseline: ${
+        baselineDate || "belum ada"
+      }, terpilih: ${surveyDate || "belum diisi"}).`,
+    },
+    {
+      ok: approvedEstimateCount > 0,
+      text: "Survei pembanding punya hasil karbon yang sudah disetujui.",
+    },
+    {
+      ok: Boolean(comparison?.summary?.eligible_trees),
+      text: "Ada pohon dengan ID yang sama dan metode yang sama di kedua periode.",
+    },
+  ];
+
+  // Ringkasan alasan khusus pohon yang ada di baseline (bukan pohon tambahan).
+  const baselineReasonCounts = new Map<string, number>();
+  for (const item of comparison?.excluded || []) {
+    if (!item.baseline_estimate_id) continue;
+    for (const why of item.reasons || [])
+      baselineReasonCounts.set(why, (baselineReasonCounts.get(why) || 0) + 1);
+  }
+
+  const downloadSurveyReport = () => {
+    const latest = new Map<string, any>();
+    for (const item of [...estimates].sort((a, b) =>
+      String(a.created_at).localeCompare(String(b.created_at))
+    )) {
+      if (item.status !== "approved" || item.stale || item.carbon_kg == null)
+        continue;
+      if (useSelection && !selectedTreeIds?.includes(item.tree_id)) continue;
+      latest.set(`${item.tree_id}|${item.model_id}|${item.pool}`, item);
+    }
+    const rows = [...latest.values()];
+    if (!rows.length) {
+      setError("Belum ada hasil karbon yang disetujui untuk diunduh.");
+      return;
+    }
+    const treeById = new Map(trees.map((tree) => [tree.id, tree]));
+    const cell = (value: unknown) => {
+      let text = String(value ?? "");
+      if (/^[=+@]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const header = [
+      "survei",
+      "tanggal_survei",
+      "tree_id",
+      "plot",
+      "spesies",
+      "longitude",
+      "latitude",
+      "dbh_cm",
+      "karbon_kg_c",
+      "model_id",
+      "pool",
+    ];
+    const lines = rows.map((item) => {
+      const tree: any = treeById.get(item.tree_id);
+      return [
+        survey?.name,
+        surveyDate,
+        tree?.tag || item.tree_id,
+        tree?.plot,
+        tree?.species,
+        tree?.longitude,
+        tree?.latitude,
+        tree?.observation?.dbh_cm,
+        item.carbon_kg,
+        item.model_id,
+        item.pool,
+      ]
+        .map(cell)
+        .join(",");
+    });
+    const url = URL.createObjectURL(
+      new Blob(["\ufeff" + [header.join(","), ...lines].join("\n")], {
+        type: "text/csv;charset=utf-8",
+      })
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `laporan-karbon-${surveyDate || "survei"}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   // Stepper utama dibuat tetap terlihat agar pengguna selalu tahu posisi
   // prosesnya, termasuk ketika berpindah ke tab detail.
@@ -2252,6 +2353,51 @@ export default function CarbonPage({
                   </Field>
                 </div>
               </section>
+              {!comparison?.summary?.eligible_trees && (
+                <section className="surface carbon-compare-controls">
+                  <div className="section-heading">
+                    <div>
+                      <h2>Mengapa perbandingan belum bisa?</h2>
+                      <p>
+                        Data satu kali pengambilan belum bisa dibandingkan.
+                        Laporan survei ini tetap bisa diunduh.
+                      </p>
+                    </div>
+                    <div className="button-group">
+                      <button
+                        type="button"
+                        className="button primary small"
+                        disabled={!approvedEstimateCount}
+                        onClick={downloadSurveyReport}
+                      >
+                        <Download size={14} />
+                        Unduh laporan survei ini (CSV)
+                      </button>
+                    </div>
+                  </div>
+                  <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                    {comparisonChecks.map((check) => (
+                      <li
+                        key={check.text}
+                        style={{ display: "flex", gap: 8, padding: "6px 0" }}
+                      >
+                        {check.ok ? <Check size={16} /> : <X size={16} />}
+                        <span>{check.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {baselineReasonCounts.size > 0 && (
+                    <div role="status" style={{ marginTop: 12 }}>
+                      <strong>Alasan pada pohon baseline:</strong>
+                      {[...baselineReasonCounts].map(([why, count]) => (
+                        <p key={why}>
+                          {count} pohon: {why}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
               {comparison ? (
                 <>
                   <div className="stats-grid carbon-stats">
@@ -3222,9 +3368,8 @@ function ModelModal({
           <span className="eyebrow">01 · PILIH STRUKTUR</span>
           <h3>Bagaimana karbon dihitung?</h3>
           <p>
-            Template Nyamplung sudah dipilih otomatis. Template
-            lain tersedia untuk metode berbeda dan perlu disesuaikan dengan
-            sumber ilmiahnya.
+            Template Nyamplung sudah dipilih otomatis. Template lain tersedia
+            untuk metode berbeda dan perlu disesuaikan dengan sumber ilmiahnya.
           </p>
           <div className="carbon-template-picker">
             {MODEL_TEMPLATES.map((template) => (
@@ -3352,8 +3497,8 @@ function ModelModal({
                 <div className="carbon-model-source-lock">
                   <CheckCircle2 size={16} />
                   <span>
-                    Nilai awal: K/3,14; a = 0,4172; b = −1,3433; c =
-                    2,3498. Tinggi pohon tidak digunakan dalam persamaan ini.
+                    Nilai awal: K/3,14; a = 0,4172; b = −1,3433; c = 2,3498.
+                    Tinggi pohon tidak digunakan dalam persamaan ini.
                   </span>
                 </div>
               </>

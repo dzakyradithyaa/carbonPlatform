@@ -416,7 +416,7 @@ def interval_years(start, end):
     except (TypeError, ValueError):
         raise HTTPException(422, "Both surveys require valid ISO acquisition dates.")
     if days <= 0:
-        raise HTTPException(422, "The comparison survey must be later than the baseline survey.")
+        raise HTTPException(422, "Survei perbandingan harus dilakukan setelah survei dasar.")
     return days, days / 365.2425
 
 
